@@ -1,0 +1,529 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  FlaskConical,
+  Film,
+  SlidersHorizontal,
+  GitBranch,
+  Settings,
+  Menu,
+  X,
+  Trash2,
+} from 'lucide-react';
+import { ArchitectureMatrix } from './components/ArchitectureMatrix';
+import { DryRunLab } from './components/DryRunLab';
+import { JobWorkspace } from './components/JobWorkspace';
+import { PresetEditor } from './components/PresetEditor';
+import { SettingsModal } from './components/SettingsModal';
+import {
+  FULL_MODE_CAP_GB,
+  TEST_MODE_CAP_GB,
+  formatBytes,
+  getFeatureLimits,
+} from './config/featureLimits';
+import { DEFAULT_PRESETS, VIRTUAL_TEST_PROFILES } from './config/presets';
+import { runDryRunPipeline } from './engine/dryRunPipeline';
+import { browserMediaProcessor } from './engine/mediaProcessor';
+import {
+  clearStoredJobs,
+  deleteStoredJob,
+  listStoredJobs,
+  loadStoredPresets,
+  saveStoredJob,
+  saveStoredPreset,
+} from './storage/indexedDb';
+import type {
+  CutBenchSettings,
+  DryRunJobRecord,
+  PresetConfig,
+  SystemCapabilities,
+  VirtualFileProfile,
+} from './types/cutbench';
+
+type ActiveTab = 'lab' | 'workspace' | 'presets' | 'architecture';
+
+const SETTINGS_STORAGE_KEY = 'cutbench_settings_v2';
+
+const DEFAULT_SETTINGS: CutBenchSettings = {
+  isTestMode: true,
+  dryRunOnly: true,
+  providerMode: 'dry_run',
+  customBaseUrl: 'http://localhost:11434/v1',
+  customModel: 'qwen2.5:3b',
+  selectedPresetName: 'default',
+};
+
+function loadInitialSettings(): CutBenchSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<CutBenchSettings>;
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+    };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<ActiveTab>('lab');
+  const [settings, setSettings] = useState<CutBenchSettings>(loadInitialSettings);
+  // Session-only custom provider API key — never persisted to localStorage or IndexedDB
+  const [customApiKey, setCustomApiKey] = useState<string>('');
+  const [presets, setPresets] = useState<PresetConfig[]>(DEFAULT_PRESETS);
+  const [jobs, setJobs] = useState<DryRunJobRecord[]>([]);
+  const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [matrixResults, setMatrixResults] = useState<DryRunJobRecord[]>([]);
+  const [capabilities, setCapabilities] = useState<SystemCapabilities | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
+
+  const limits = useMemo(() => getFeatureLimits(settings.isTestMode), [settings.isTestMode]);
+
+  const activePreset = useMemo(
+    () => presets.find((p) => p.name === settings.selectedPresetName) ?? presets[0] ?? DEFAULT_PRESETS[0],
+    [presets, settings.selectedPresetName]
+  );
+
+  const activeJob = useMemo(
+    () => jobs.find((j) => j.id === activeJobId) ?? jobs[0] ?? null,
+    [jobs, activeJobId]
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [settings]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function bootstrap() {
+      const [storedPresets, storedJobs] = await Promise.all([
+        loadStoredPresets(),
+        listStoredJobs(),
+      ]);
+
+      if (cancelled) return;
+      setPresets(storedPresets);
+
+      if (storedJobs.length > 0) {
+        setJobs(storedJobs);
+        setActiveJobId(storedJobs[0].id);
+      } else {
+        // Seed initial zero-token dry run against the 10 GB cap logic so the lab is immediately actionable
+        const initialPreset = storedPresets[0] ?? DEFAULT_PRESETS[0];
+        const initialProfile = settings.isTestMode
+          ? VIRTUAL_TEST_PROFILES[1] // 1.00 GB exact test cap
+          : VIRTUAL_TEST_PROFILES[4]; // 10.00 GB full cap
+        const seedJob = runDryRunPipeline({
+          profile: initialProfile,
+          preset: initialPreset,
+          isTestMode: settings.isTestMode,
+          providerMode: settings.providerMode,
+          customBaseUrl: settings.customBaseUrl,
+          customModel: settings.customModel,
+          hasCustomApiKey: Boolean(customApiKey.trim()),
+        });
+        await saveStoredJob(seedJob);
+        if (!cancelled) {
+          setJobs([seedJob]);
+          setActiveJobId(seedJob.id);
+        }
+      }
+
+      try {
+        const res = await fetch('/api/system/capabilities');
+        if (res.ok) {
+          const caps = (await res.json()) as SystemCapabilities;
+          if (!cancelled) {
+            setCapabilities(caps);
+            if (caps.lockFullMode && settings.isTestMode) {
+              setSettings((prev) => ({ ...prev, isTestMode: false }));
+            }
+          }
+        }
+      } catch {
+        // Offline / preview fallback
+      }
+    }
+
+    bootstrap();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function executeSingleDryRun(
+    profile: VirtualFileProfile,
+    overrideTestMode?: boolean
+  ) {
+    const effectiveTestMode =
+      typeof overrideTestMode === 'boolean' ? overrideTestMode : settings.isTestMode;
+    const record = runDryRunPipeline({
+      profile,
+      preset: activePreset,
+      isTestMode: effectiveTestMode,
+      providerMode: settings.providerMode,
+      customBaseUrl: settings.customBaseUrl,
+      customModel: settings.customModel,
+      hasCustomApiKey: Boolean(customApiKey.trim()),
+    });
+    await saveStoredJob(record);
+    setJobs((prev) => [record, ...prev.slice(0, 29)]);
+    setActiveJobId(record.id);
+  }
+
+  async function executeAllSixMatrix(overrideTestMode?: boolean) {
+    const effectiveTestMode =
+      typeof overrideTestMode === 'boolean' ? overrideTestMode : settings.isTestMode;
+    const results = VIRTUAL_TEST_PROFILES.map((profile) =>
+      runDryRunPipeline({
+        profile,
+        preset: activePreset,
+        isTestMode: effectiveTestMode,
+        providerMode: settings.providerMode,
+        customBaseUrl: settings.customBaseUrl,
+        customModel: settings.customModel,
+        hasCustomApiKey: Boolean(customApiKey.trim()),
+      })
+    );
+    setMatrixResults(results);
+
+    // Save the highest valid completed run from the batch to IndexedDB
+    const bestCompleted =
+      [...results].reverse().find((r) => r.status === 'completed') ?? results[0];
+    if (bestCompleted) {
+      await saveStoredJob(bestCompleted);
+      setJobs((prev) => [bestCompleted, ...prev.slice(0, 29)]);
+      setActiveJobId(bestCompleted.id);
+    }
+  }
+
+  async function handleDisableTestModeAndRun(profile: VirtualFileProfile) {
+    setSettings((prev) => ({ ...prev, isTestMode: false }));
+    await executeSingleDryRun(profile, false);
+    if (matrixResults.length > 0) {
+      await executeAllSixMatrix(false);
+    }
+  }
+
+  async function handleRunRealFileDryRun(file: File) {
+    const probed = await browserMediaProcessor.probeLocalFileMetadata(file, settings.isTestMode);
+    const record = runDryRunPipeline({
+      profile: probed.descriptor,
+      preset: activePreset,
+      isTestMode: settings.isTestMode,
+      providerMode: settings.providerMode,
+      customBaseUrl: settings.customBaseUrl,
+      customModel: settings.customModel,
+      hasCustomApiKey: Boolean(customApiKey.trim()),
+    });
+    await saveStoredJob(record);
+    setJobs((prev) => [record, ...prev.slice(0, 29)]);
+    setActiveJobId(record.id);
+    setActiveTab('workspace');
+  }
+
+  async function handleUpdateJob(updated: DryRunJobRecord) {
+    await saveStoredJob(updated);
+    setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+  }
+
+  async function handleDeleteJob(jobId: string) {
+    await deleteStoredJob(jobId);
+    setJobs((prev) => {
+      const remaining = prev.filter((j) => j.id !== jobId);
+      if (activeJobId === jobId) {
+        setActiveJobId(remaining[0]?.id ?? null);
+      }
+      return remaining;
+    });
+  }
+
+  async function handleClearAllJobs() {
+    await clearStoredJobs();
+    setJobs([]);
+    setActiveJobId(null);
+    setMatrixResults([]);
+  }
+
+  async function handleSavePreset(updatedPreset: PresetConfig) {
+    await saveStoredPreset(updatedPreset);
+    setPresets((prev) =>
+      prev.map((p) => (p.name === updatedPreset.name ? updatedPreset : p))
+    );
+  }
+
+  const navItems: Array<{ id: ActiveTab; label: string; icon: typeof FlaskConical }> = [
+    { id: 'lab', label: 'Dry Run Lab', icon: FlaskConical },
+    { id: 'workspace', label: 'Job Workspace', icon: Film },
+    { id: 'presets', label: 'Presets', icon: SlidersHorizontal },
+    { id: 'architecture', label: 'Limits & Architecture', icon: GitBranch },
+  ];
+
+  const activeBreadcrumb =
+    navItems.find((n) => n.id === activeTab)?.label ?? 'Dry Run Lab';
+
+  const providerSummary =
+    settings.providerMode === 'custom_provider'
+      ? `Custom (${settings.customBaseUrl || 'Unset'})`
+      : settings.providerMode === 'server_gemini'
+      ? 'Server Gemini'
+      : settings.providerMode === 'offline_fallback'
+      ? 'Offline Fallback'
+      : 'Dry Run Simulator';
+
+  return (
+    <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/60 lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+
+      {/* Left Sidebar (256px) */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 w-64 shrink-0 border-r border-slate-800 bg-[#0E1420] flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 ${
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="h-14 flex items-center justify-between border-b border-slate-800 px-5">
+          <span className="font-display text-base font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
+            Personal Auto Editor
+          </span>
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(false)}
+            aria-label="Close navigation"
+            className="rounded p-1 text-slate-400 hover:text-slate-100 lg:hidden cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <nav className="p-3 space-y-1 border-b border-slate-800">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isCurrent = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setMobileNavOpen(false);
+                }}
+                className={`w-full flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  isCurrent
+                    ? 'bg-slate-800 text-slate-100'
+                    : 'text-slate-400 hover:bg-slate-800/40 hover:text-slate-200'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Saved IndexedDB Jobs List */}
+        <div className="flex-1 overflow-y-auto p-3 space-y-2">
+          <div className="flex items-center justify-between px-2 pt-1">
+            <span className="text-xs font-medium text-slate-400">
+              Saved Runs ({jobs.length})
+            </span>
+          </div>
+          {jobs.length === 0 ? (
+            <p className="px-2 text-xs text-slate-500">
+              No saved dry runs yet.
+            </p>
+          ) : (
+            <div className="space-y-1">
+              {jobs.map((job) => {
+                const isSelected = activeJob?.id === job.id;
+                return (
+                  <div
+                    key={job.id}
+                    className={`group flex items-center justify-between gap-2 rounded-md px-2.5 py-2 transition-colors ${
+                      isSelected ? 'bg-blue-500/12' : 'hover:bg-slate-800/40'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveJobId(job.id);
+                        setActiveTab('workspace');
+                        setMobileNavOpen(false);
+                      }}
+                      className="min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <div className="text-xs font-medium text-slate-200 truncate">
+                        {job.source_name}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-500 font-mono tabular-nums truncate">
+                        {formatBytes(job.source_size_bytes)} ·{' '}
+                        {job.status === 'completed'
+                          ? `${job.peak_heap_mb} MB`
+                          : job.status === 'blocked_test_mode'
+                          ? 'Blocked 1 GB'
+                          : 'Over 10 GB'}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteJob(job.id)}
+                      aria-label={`Delete ${job.source_name}`}
+                      className="opacity-0 group-hover:opacity-100 rounded p-1 text-slate-500 hover:text-red-400 transition-opacity cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Main Content Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Bar Contract: Breadcrumb on Left, Single Primary Action on Right */}
+        <header className="h-14 shrink-0 border-b border-slate-800 bg-[#0B0F17] px-4 sm:px-6 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open navigation"
+              className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 lg:hidden cursor-pointer"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <div className="flex items-center gap-2 text-sm min-w-0">
+              <span className="text-slate-500 whitespace-nowrap">Personal Auto Editor</span>
+              <span className="text-slate-600">/</span>
+              <h1 className="font-semibold text-slate-100 truncate">{activeBreadcrumb}</h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800/80 px-3.5 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              <span>Settings</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Workspace Toolbar: Interactive Mode Switcher + Clean Unboxed Metadata */}
+        <div className="border-b border-slate-800/80 bg-[#0E1420]/70 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-[#0B0F17] p-1">
+            <button
+              type="button"
+              onClick={() => setSettings((prev) => ({ ...prev, isTestMode: true }))}
+              className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                settings.isTestMode
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Test Mode ({TEST_MODE_CAP_GB} GB)
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettings((prev) => ({ ...prev, isTestMode: false }))}
+              className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                !settings.isTestMode
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Full Mode ({FULL_MODE_CAP_GB} GB)
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 tabular-nums">
+            <span className={settings.dryRunOnly ? 'text-emerald-400 font-medium' : 'text-amber-300 font-medium'}>
+              {settings.dryRunOnly ? 'Dry Run Lock (0 Files · 0 Tokens)' : 'Live Provider Enabled'}
+            </span>
+            <span aria-hidden="true" className="text-slate-600">·</span>
+            <span>Cap {limits.maxFileSizeLabel}</span>
+            <span aria-hidden="true" className="text-slate-600">·</span>
+            <span>Max {limits.maxCandidatesToAnalyze} Candidates</span>
+            <span aria-hidden="true" className="text-slate-600">·</span>
+            <span className="truncate max-w-xs">{providerSummary}</span>
+          </div>
+        </div>
+
+        {/* Main Viewport Content */}
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+          {activeTab === 'lab' && (
+            <DryRunLab
+              settings={settings}
+              hasCustomApiKey={Boolean(customApiKey.trim())}
+              activePreset={activePreset}
+              latestJob={activeJob}
+              matrixResults={matrixResults}
+              onRunSingle={(profile) => executeSingleDryRun(profile)}
+              onRunMatrix={() => executeAllSixMatrix()}
+              onDisableTestModeAndRun={handleDisableTestModeAndRun}
+              onInspectJob={(job) => {
+                setActiveJobId(job.id);
+                setActiveTab('workspace');
+              }}
+              onOpenSettings={() => setSettingsOpen(true)}
+            />
+          )}
+
+          {activeTab === 'workspace' && (
+            <JobWorkspace
+              job={activeJob}
+              settings={settings}
+              activePreset={activePreset}
+              customApiKey={customApiKey}
+              onRunRealFileDryRun={handleRunRealFileDryRun}
+              onDisableTestMode={() =>
+                setSettings((prev) => ({ ...prev, isTestMode: false }))
+              }
+              onUpdateJob={handleUpdateJob}
+              onSwitchToLab={() => setActiveTab('lab')}
+            />
+          )}
+
+          {activeTab === 'presets' && (
+            <PresetEditor
+              presets={presets}
+              selectedPresetName={settings.selectedPresetName}
+              onSelectPreset={(name) =>
+                setSettings((prev) => ({ ...prev, selectedPresetName: name }))
+              }
+              onSavePreset={handleSavePreset}
+            />
+          )}
+
+          {activeTab === 'architecture' && <ArchitectureMatrix />}
+        </main>
+      </div>
+
+      <SettingsModal
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={settings}
+        onUpdateSettings={setSettings}
+        customApiKey={customApiKey}
+        onChangeCustomApiKey={setCustomApiKey}
+        capabilities={capabilities}
+        onClearHistory={handleClearAllJobs}
+      />
+    </div>
+  );
+}

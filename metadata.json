@@ -1,0 +1,6 @@
+{
+  "name": "CutBench",
+  "description": "Game clip highlight automation studio with 1 GB Test Mode, 10 GB Full Mode streaming pipeline, and zero-token dry-run verification.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
