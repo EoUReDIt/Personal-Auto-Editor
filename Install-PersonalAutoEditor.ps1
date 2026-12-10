@@ -449,6 +449,38 @@ function Pause-Menu {
     Read-Host "Press Enter to return to the menu" | Out-Null
 }
 
+function Invoke-SafeNpmInstall {
+    param(
+        [Parameter(Mandatory = $true)][string]$ProjectDir
+    )
+    Push-Location $ProjectDir
+    try {
+        & npm install --prefer-offline --no-audit --no-fund | Out-Host
+        $firstExit = $LASTEXITCODE
+        if ($firstExit -eq 0) {
+            return "npm_install_verified"
+        }
+
+        Write-Host ""
+        Write-Host "        Standard npm install exited with code $firstExit (likely a peer dependency conflict such as ERESOLVE)." -ForegroundColor Yellow
+        Write-Host "        Retrying automatically with --legacy-peer-deps --prefer-offline..." -ForegroundColor Cyan
+
+        Write-RunLogEntry -Category "installer_npm_retry" -Summary "Retrying npm install with --legacy-peer-deps after exit code $firstExit." -Details @{
+            project_dir = $ProjectDir
+            first_exit  = $firstExit
+        } -TargetDir $ProjectDir -Level "warn"
+
+        & npm install --prefer-offline --legacy-peer-deps --no-audit --no-fund | Out-Host
+        $retryExit = $LASTEXITCODE
+        if ($retryExit -ne 0) {
+            throw "npm install failed even with --legacy-peer-deps (exit code $retryExit)."
+        }
+        return "npm_install_legacy_peer_deps"
+    } finally {
+        Pop-Location
+    }
+}
+
 # --- Action 1: Start Server Locally Directly from Current Folder ---
 function Start-LocalServerFromFolder {
     Write-Banner
@@ -478,13 +510,7 @@ function Start-LocalServerFromFolder {
             Write-Host "        Missing: $preview" -ForegroundColor DarkGray
         }
         Write-Host "        Installing missing packages locally (npm install --prefer-offline)..." -ForegroundColor Cyan
-        Push-Location $ScriptRoot
-        try {
-            & npm install --prefer-offline --no-audit --no-fund
-            if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE." }
-        } finally {
-            Pop-Location
-        }
+        $null = Invoke-SafeNpmInstall -ProjectDir $ScriptRoot
         $audit = Test-LocalNpmPackages -ProjectDir $ScriptRoot
         if (-not $audit.AllPresent) {
             Write-Host "        Package verification failed. Still missing: $($audit.MissingPackages -join ', ')" -ForegroundColor Red
@@ -717,8 +743,7 @@ function Install-Application {
         try {
             if ($needNpmInstall) {
                 Write-Host "        Running npm install --prefer-offline (local build, zero CI cost)..." -ForegroundColor Cyan
-                & npm install --prefer-offline --no-audit --no-fund
-                if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE." }
+                $packageInstallStrategy = Invoke-SafeNpmInstall -ProjectDir $InstallDir
 
                 $verifyAudit = Test-LocalNpmPackages -ProjectDir $InstallDir
                 if (-not $verifyAudit.AllPresent) {
@@ -726,7 +751,6 @@ function Install-Application {
                     throw "Package verification failed after npm install. Still missing: $stillMissing"
                 }
                 Write-Host "        Verified $($verifyAudit.TotalRequired)/$($verifyAudit.TotalRequired) required packages installed." -ForegroundColor Green
-                $packageInstallStrategy = "npm_install_verified"
             }
 
             $skipBuild = $false
