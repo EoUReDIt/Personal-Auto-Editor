@@ -224,25 +224,175 @@ function Find-LocalBinary {
     return $null
 }
 
-function Test-Prerequisites {
-    Write-Banner
-    Write-Host "  Checking System Prerequisites" -ForegroundColor Cyan
-    Write-Host ""
+function Refresh-SessionPath {
+    $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    $userPath    = [Environment]::GetEnvironmentVariable("Path", "User")
+    $env:Path    = "$machinePath;$userPath"
+}
 
-    $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+function Get-NodeToolchainStatus {
+    $minNodeMajor = 18
+    $nodeCmd   = Get-Command node -ErrorAction SilentlyContinue
+    $npmCmd    = Get-Command npm -ErrorAction SilentlyContinue
+    $wingetCmd = Get-Command winget -ErrorAction SilentlyContinue
+
+    $nodeVerRaw = ""
+    $nodeMajor  = 0
     if ($nodeCmd) {
-        $nodeVer = (& node -v) 2>$null
-        Write-Host "  [OK]   Node.js detected : $nodeVer ($($nodeCmd.Source))" -ForegroundColor Green
-    } else {
-        Write-Host "  [MISS] Node.js not found on PATH (needed for source install; download from https://nodejs.org)" -ForegroundColor Yellow
+        $nodeVerRaw = ((& node -v) 2>$null | Out-String).Trim()
+        if ($nodeVerRaw -match '^v?(\d+)') {
+            $nodeMajor = [int]$Matches[1]
+        }
     }
 
-    $npmCmd = Get-Command npm -ErrorAction SilentlyContinue
+    $npmVerRaw = ""
     if ($npmCmd) {
-        $npmVer = (& npm -v) 2>$null
-        Write-Host "  [OK]   npm detected     : v$npmVer" -ForegroundColor Green
+        $npmVerRaw = ((& npm -v) 2>$null | Out-String).Trim()
+    }
+
+    return [PSCustomObject]@{
+        NodeFound      = [bool]$nodeCmd
+        NodeSource     = if ($nodeCmd) { $nodeCmd.Source } else { "" }
+        NodeVersion    = $nodeVerRaw
+        NodeMajor      = $nodeMajor
+        NodeMeetsMin   = ($nodeMajor -ge $minNodeMajor)
+        MinNodeMajor   = $minNodeMajor
+        NpmFound       = [bool]$npmCmd
+        NpmVersion     = $npmVerRaw
+        WingetFound    = [bool]$wingetCmd
+    }
+}
+
+function Install-NodeViaWinget {
+    Write-Host ""
+    Write-Host "  Installing Node.js LTS via Windows Package Manager (winget)..." -ForegroundColor Cyan
+    & winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "  winget install exited with code $LASTEXITCODE." -ForegroundColor Red
+        return $false
+    }
+    Refresh-SessionPath
+    $check = Get-NodeToolchainStatus
+    if ($check.NodeFound -and $check.NodeMeetsMin -and $check.NpmFound) {
+        Write-Host "  [OK] Node.js $($check.NodeVersion) and npm v$($check.NpmVersion) are now ready." -ForegroundColor Green
+        return $true
+    }
+    Write-Host "  Node.js was installed, but PATH may need a fresh PowerShell window to take effect." -ForegroundColor Yellow
+    return $false
+}
+
+function Test-LocalNpmPackages {
+    param([string]$ProjectDir)
+
+    $pkgJsonPath = Join-Path $ProjectDir "package.json"
+    $nodeModsDir = Join-Path $ProjectDir "node_modules"
+    $distIndex   = Join-Path $ProjectDir "dist\index.html"
+
+    $result = [PSCustomObject]@{
+        ProjectDir        = $ProjectDir
+        HasPackageJson    = (Test-Path $pkgJsonPath)
+        HasNodeModules    = (Test-Path $nodeModsDir)
+        HasDistBuild      = (Test-Path $distIndex)
+        TotalRequired     = 0
+        InstalledPackages = @()
+        MissingPackages   = @()
+        MissingBinaries   = @()
+        AllPresent        = $false
+    }
+
+    if (-not $result.HasPackageJson) {
+        return $result
+    }
+
+    try {
+        $pkg = Get-Content -Path $pkgJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    } catch {
+        return $result
+    }
+
+    $required = New-Object System.Collections.Generic.List[string]
+    if ($pkg.dependencies) {
+        foreach ($prop in $pkg.dependencies.PSObject.Properties) {
+            if (-not $required.Contains($prop.Name)) { $required.Add($prop.Name) }
+        }
+    }
+    if ($pkg.devDependencies) {
+        foreach ($prop in $pkg.devDependencies.PSObject.Properties) {
+            if (-not $required.Contains($prop.Name)) { $required.Add($prop.Name) }
+        }
+    }
+
+    $installed = @()
+    $missing   = @()
+
+    foreach ($pkgName in $required) {
+        $segments = $pkgName -split '/'
+        $pkgPath  = $nodeModsDir
+        foreach ($seg in $segments) {
+            $pkgPath = Join-Path $pkgPath $seg
+        }
+        $pkgManifest = Join-Path $pkgPath "package.json"
+        if (Test-Path $pkgManifest) {
+            $installed += $pkgName
+        } else {
+            $missing += $pkgName
+        }
+    }
+
+    # Verify critical build/runtime CLI shims in node_modules/.bin
+    $missingBins = @()
+    foreach ($binName in @("vite.cmd", "tsx.cmd")) {
+        $binPath = Join-Path $nodeModsDir ".bin\$binName"
+        if (-not (Test-Path $binPath)) {
+            $missingBins += $binName
+        }
+    }
+
+    $result.TotalRequired     = $required.Count
+    $result.InstalledPackages = $installed
+    $result.MissingPackages   = $missing
+    $result.MissingBinaries   = $missingBins
+    $result.AllPresent        = ($result.HasNodeModules -and $required.Count -gt 0 -and $missing.Count -eq 0 -and $missingBins.Count -eq 0)
+    return $result
+}
+
+function Copy-NodeModulesFast {
+    param(
+        [string]$SourceNodeModules,
+        [string]$DestNodeModules
+    )
+    if (-not (Test-Path $DestNodeModules)) {
+        New-Item -ItemType Directory -Path $DestNodeModules -Force | Out-Null
+    }
+    # Robocopy exit codes 0-7 indicate success/partial copy without fatal errors
+    & robocopy $SourceNodeModules $DestNodeModules /E /MT:8 /NFL /NDL /NJH /NJS /NP /R:2 /W:1 | Out-Null
+    return ($LASTEXITCODE -le 7)
+}
+
+function Test-Prerequisites {
+    Write-Banner
+    Write-Host "  Checking System Prerequisites & Local Build Packages" -ForegroundColor Cyan
+    Write-Host ""
+
+    $toolchain = Get-NodeToolchainStatus
+    if ($toolchain.NodeFound -and $toolchain.NodeMeetsMin) {
+        Write-Host "  [OK]   Node.js detected : $($toolchain.NodeVersion) ($($toolchain.NodeSource))" -ForegroundColor Green
+    } elseif ($toolchain.NodeFound) {
+        Write-Host "  [WARN] Node.js too old  : $($toolchain.NodeVersion) (need v$($toolchain.MinNodeMajor)+ to build locally)" -ForegroundColor Yellow
+    } else {
+        Write-Host "  [MISS] Node.js not found on PATH (need v$($toolchain.MinNodeMajor)+; install via winget or https://nodejs.org)" -ForegroundColor Yellow
+    }
+
+    if ($toolchain.NpmFound) {
+        Write-Host "  [OK]   npm detected     : v$($toolchain.NpmVersion)" -ForegroundColor Green
     } else {
         Write-Host "  [MISS] npm not found on PATH" -ForegroundColor Yellow
+    }
+
+    if ($toolchain.WingetFound) {
+        Write-Host "  [OK]   winget available : Can auto-install Node.js LTS if missing" -ForegroundColor Green
+    } else {
+        Write-Host "  [OPT]  winget not found : Manual Node.js install required if missing" -ForegroundColor DarkGray
     }
 
     $ffmpegCmd = Get-Command ffmpeg -ErrorAction SilentlyContinue
@@ -259,6 +409,41 @@ function Test-Prerequisites {
         Write-Host "  [INFO] No standalone .exe binary found; installer can build the local Node/React package directly." -ForegroundColor Cyan
     }
 
+    Write-Host ""
+    Write-Host "  Local npm Package Check (package.json vs node_modules):" -ForegroundColor Cyan
+    $srcAudit = Test-LocalNpmPackages -ProjectDir $ScriptRoot
+    if ($srcAudit.HasPackageJson) {
+        if ($srcAudit.AllPresent) {
+            Write-Host "  [OK]   Source folder    : $($srcAudit.InstalledPackages.Count)/$($srcAudit.TotalRequired) packages present (can reuse without re-downloading)" -ForegroundColor Green
+        } elseif ($srcAudit.HasNodeModules) {
+            Write-Host "  [WARN] Source folder    : $($srcAudit.InstalledPackages.Count)/$($srcAudit.TotalRequired) packages present" -ForegroundColor Yellow
+            if ($srcAudit.MissingPackages.Count -gt 0) {
+                $preview = ($srcAudit.MissingPackages | Select-Object -First 8) -join ", "
+                Write-Host "         Missing packages : $preview" -ForegroundColor Yellow
+            }
+            if ($srcAudit.MissingBinaries.Count -gt 0) {
+                Write-Host "         Missing CLI bins : $($srcAudit.MissingBinaries -join ', ')" -ForegroundColor Yellow
+            }
+        } else {
+            Write-Host "  [MISS] Source folder    : node_modules not found ($($srcAudit.TotalRequired) packages will be installed on first build)" -ForegroundColor Yellow
+        }
+        $distLabel = if ($srcAudit.HasDistBuild) { "Found (dist\index.html)" } else { "Not built yet" }
+        Write-Host "  [INFO] Source dist/     : $distLabel" -ForegroundColor Gray
+    } else {
+        Write-Host "  [INFO] Source folder    : No package.json in $ScriptRoot" -ForegroundColor DarkGray
+    }
+
+    $instAudit = $null
+    if (Test-Path (Join-Path $InstallDir "package.json")) {
+        $instAudit = Test-LocalNpmPackages -ProjectDir $InstallDir
+        if ($instAudit.AllPresent) {
+            Write-Host "  [OK]   Install folder   : $($instAudit.InstalledPackages.Count)/$($instAudit.TotalRequired) packages installed in $InstallDir" -ForegroundColor Green
+        } else {
+            Write-Host "  [WARN] Install folder   : $($instAudit.InstalledPackages.Count)/$($instAudit.TotalRequired) packages installed ($($instAudit.MissingPackages.Count) missing)" -ForegroundColor Yellow
+        }
+    }
+
+    Write-Host ""
     try {
         $gpus = Get-CimInstance Win32_VideoController -ErrorAction Stop | Select-Object -ExpandProperty Name
         foreach ($gpu in $gpus) {
@@ -268,11 +453,20 @@ function Test-Prerequisites {
         Write-Host "  [GPU]  Unable to query GPU adapter." -ForegroundColor DarkGray
     }
 
-    Write-RunLogEntry -Category "installer_prereq_check" -Summary "Checked Windows prerequisites." -Details @{
-        node_installed   = [bool]$nodeCmd
-        npm_installed    = [bool]$npmCmd
-        ffmpeg_installed = [bool]$ffmpegCmd
-        binary_found     = [bool]$localBin
+    Write-RunLogEntry -Category "installer_prereq_check" -Summary "Checked Windows prerequisites and local npm packages." -Details @{
+        node_installed           = $toolchain.NodeFound
+        node_version             = $toolchain.NodeVersion
+        node_meets_min           = $toolchain.NodeMeetsMin
+        npm_installed            = $toolchain.NpmFound
+        npm_version              = $toolchain.NpmVersion
+        winget_available         = $toolchain.WingetFound
+        ffmpeg_installed         = [bool]$ffmpegCmd
+        binary_found             = [bool]$localBin
+        source_packages_total    = $srcAudit.TotalRequired
+        source_packages_present  = $srcAudit.InstalledPackages.Count
+        source_packages_missing  = $srcAudit.MissingPackages
+        source_has_dist_build    = $srcAudit.HasDistBuild
+        install_packages_present = if ($instAudit) { $instAudit.InstalledPackages.Count } else { 0 }
     }
 }
 
@@ -359,6 +553,7 @@ function Install-Application {
 
     $launchTarget = ""
     $launchArgs   = ""
+    $packageInstallStrategy = "n/a"
 
     if ($installMode -eq "binary") {
         Write-Host ""
@@ -381,13 +576,28 @@ function Install-Application {
         $launchTarget = $destExe
         Write-Host "  [2/3] Creating Start Menu & Desktop shortcuts..." -ForegroundColor Cyan
     } else {
-        $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
-        $npmCmd  = Get-Command npm -ErrorAction SilentlyContinue
-        if (-not $nodeCmd -or -not $npmCmd) {
+        $toolchain = Get-NodeToolchainStatus
+        if (-not $toolchain.NodeFound -or -not $toolchain.NodeMeetsMin -or -not $toolchain.NpmFound) {
             Write-Host ""
-            Write-Host "  Node.js 18+ and npm are required to install from source." -ForegroundColor Red
-            Write-Host "  Install Node.js LTS from https://nodejs.org and re-run this installer." -ForegroundColor Yellow
-            return
+            if (-not $toolchain.NodeFound) {
+                Write-Host "  Node.js v$($toolchain.MinNodeMajor)+ and npm are required to build locally." -ForegroundColor Red
+            } else {
+                Write-Host "  Detected Node.js $($toolchain.NodeVersion), but v$($toolchain.MinNodeMajor)+ is required." -ForegroundColor Red
+            }
+
+            if ($toolchain.WingetFound) {
+                $autoNode = Read-Host "  Install Node.js LTS automatically using winget now? [Y/n]"
+                if (-not ($autoNode -match '^[Nn]')) {
+                    $installedOk = Install-NodeViaWinget
+                    if (-not $installedOk) { return }
+                } else {
+                    Write-Host "  Download Node.js LTS from https://nodejs.org and re-run this installer." -ForegroundColor Yellow
+                    return
+                }
+            } else {
+                Write-Host "  Install Node.js LTS from https://nodejs.org and re-run this installer." -ForegroundColor Yellow
+                return
+            }
         }
 
         Write-Host ""
@@ -425,15 +635,76 @@ function Install-Application {
             ) | Set-Content -Path $envFile -Encoding UTF8
         }
 
-        Write-Host "  [2/4] Installing npm dependencies (local build, zero CI cost)..." -ForegroundColor Cyan
+        # Check existing packages BEFORE downloading via npm install
+        Write-Host "  [2/4] Checking existing local build packages (package.json vs node_modules)..." -ForegroundColor Cyan
+        $targetAudit = Test-LocalNpmPackages -ProjectDir $InstallDir
+        $sourceAudit = Test-LocalNpmPackages -ProjectDir $ScriptRoot
+
+        $needNpmInstall = $true
+        if ($targetAudit.AllPresent) {
+            Write-Host "        All $($targetAudit.TotalRequired)/$($targetAudit.TotalRequired) required packages are already installed in $InstallDir." -ForegroundColor Green
+            $reinstallChoice = Read-Host "        Reuse existing installed packages and skip npm install? [Y/n] (Default: Y)"
+            if (-not ($reinstallChoice -match '^[Nn]')) {
+                $needNpmInstall = $false
+                $packageInstallStrategy = "reused_target_node_modules"
+            }
+        } elseif ($sourceAudit.AllPresent -and ($ScriptRoot -ne $InstallDir)) {
+            Write-Host "        Found all $($sourceAudit.TotalRequired)/$($sourceAudit.TotalRequired) required packages already in source folder's node_modules." -ForegroundColor Green
+            $copyChoice = Read-Host "        Copy existing local node_modules instead of downloading via npm? [Y/n] (Default: Y)"
+            if (-not ($copyChoice -match '^[Nn]')) {
+                Write-Host "        Copying existing node_modules via robocopy..." -ForegroundColor Gray
+                $copied = Copy-NodeModulesFast -SourceNodeModules (Join-Path $ScriptRoot "node_modules") -DestNodeModules (Join-Path $InstallDir "node_modules")
+                $postCopyAudit = Test-LocalNpmPackages -ProjectDir $InstallDir
+                if ($copied -and $postCopyAudit.AllPresent) {
+                    Write-Host "        Reused $($postCopyAudit.TotalRequired)/$($postCopyAudit.TotalRequired) packages locally." -ForegroundColor Green
+                    $needNpmInstall = $false
+                    $packageInstallStrategy = "copied_source_node_modules"
+                } else {
+                    Write-Host "        Partial copy detected ($($postCopyAudit.MissingPackages.Count) missing); falling back to npm install --prefer-offline..." -ForegroundColor Yellow
+                }
+            }
+        } else {
+            Write-Host "        Found $($targetAudit.InstalledPackages.Count)/$($targetAudit.TotalRequired) packages in target folder ($($targetAudit.MissingPackages.Count) missing)." -ForegroundColor Yellow
+            if ($targetAudit.MissingPackages.Count -gt 0) {
+                $missingPreview = ($targetAudit.MissingPackages | Select-Object -First 8) -join ", "
+                Write-Host "        Missing: $missingPreview" -ForegroundColor DarkGray
+            }
+        }
+
         Push-Location $InstallDir
         try {
-            & npm install --no-audit --no-fund
-            if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE." }
+            if ($needNpmInstall) {
+                Write-Host "        Running npm install --prefer-offline (local build, zero CI cost)..." -ForegroundColor Cyan
+                & npm install --prefer-offline --no-audit --no-fund
+                if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE." }
 
-            Write-Host "  [3/4] Building production frontend bundle..." -ForegroundColor Cyan
-            & npm run build
-            if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE." }
+                $verifyAudit = Test-LocalNpmPackages -ProjectDir $InstallDir
+                if (-not $verifyAudit.AllPresent) {
+                    $stillMissing = ($verifyAudit.MissingPackages -join ", ")
+                    throw "Package verification failed after npm install. Still missing: $stillMissing"
+                }
+                Write-Host "        Verified $($verifyAudit.TotalRequired)/$($verifyAudit.TotalRequired) required packages installed." -ForegroundColor Green
+                $packageInstallStrategy = "npm_install_verified"
+            }
+
+            $skipBuild = $false
+            $srcDist = Join-Path $ScriptRoot "dist"
+            if ($sourceAudit.HasDistBuild -and ($ScriptRoot -ne $InstallDir)) {
+                $reuseDist = Read-Host "        Existing production build (dist\) found in source folder. Reuse it instead of rebuilding? [y/N]"
+                if ($reuseDist -match '^[Yy]') {
+                    Copy-Item -Path $srcDist -Destination (Join-Path $InstallDir "dist") -Recurse -Force
+                    Write-Host "        Copied existing dist\ bundle." -ForegroundColor Green
+                    $skipBuild = $true
+                }
+            }
+
+            if (-not $skipBuild) {
+                Write-Host "  [3/4] Building production frontend bundle..." -ForegroundColor Cyan
+                & npm run build
+                if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE." }
+            } else {
+                Write-Host "  [3/4] Reused pre-built dist\ bundle." -ForegroundColor Green
+            }
         } finally {
             Pop-Location
         }
@@ -484,13 +755,15 @@ pause
 
     # Initialize run-log.json inside InstallDir and grant standard Users modify permission so non-admin runs can log cleanly
     Write-RunLogEntry -Category "installer_install" -Summary "Installed $AppName ($installMode mode) to $InstallDir." -Details @{
-        install_mode = $installMode
-        install_dir  = $InstallDir
-        launch_target = $launchTarget
+        install_mode     = $installMode
+        install_dir      = $InstallDir
+        launch_target    = $launchTarget
+        package_strategy = $packageInstallStrategy
     } -TargetDir $InstallDir
     Write-RunLogEntry -Category "installer_install" -Summary "Installed $AppName ($installMode mode) to $InstallDir." -Details @{
-        install_mode = $installMode
-        install_dir  = $InstallDir
+        install_mode     = $installMode
+        install_dir      = $InstallDir
+        package_strategy = $packageInstallStrategy
     } -TargetDir $ScriptRoot
 
     $installedLogFile = Join-Path $InstallDir "run-log.json"

@@ -12,15 +12,15 @@ Designed to run cleanly on **Windows (`localhost:3000`)** without needing GitHub
 2. Double-click **`Setup-PersonalAutoEditor.bat`** (recommended), or right-click **`Install-PersonalAutoEditor.ps1`** and choose **Run with PowerShell**.
 3. Approve the Windows Administrator (UAC) prompt.
 4. Use the interactive installer menu:
-   - **`[1] Install / Update`** — Installs Personal Auto Editor to `C:\Program Files\Personal Auto Editor`, installs a pre-built `.exe` binary if present (or builds the local Node.js/React app directly on your PC), creates Start Menu & Desktop shortcuts, and registers the app in Windows Installed Apps.
+   - **`[1] Install / Update`** — Installs Personal Auto Editor to `C:\Program Files\Personal Auto Editor`. If building from source, it verifies Node.js 18+ (offering automatic `winget` install if missing), audits `package.json` against existing `node_modules` (reusing already-installed packages or pre-built `dist/` bundles to skip redundant downloads), creates Start Menu & Desktop shortcuts, and registers the app in Windows Installed Apps.
    - **`[2] Launch App`** — Starts the local server on `http://localhost:3000` and opens it in your default browser.
    - **`[3] Uninstall`** — Cleanly stops the app and removes program files, shortcuts, and Windows Uninstall registry entries.
    - **`[4] Help & Instructions`** — Displays this `README.md` guide directly inside the PowerShell window.
-   - **`[5] Check Prerequisites`** — Verifies Node.js, npm, FFmpeg, and AMD/GPU video capabilities.
+   - **`[5] Check Prerequisites`** — Verifies Node.js 18+, npm, `winget`, FFmpeg, GPU adapters, and every required package in `package.json` vs. `node_modules`.
 
 ### Prerequisites (For Source / Local Node Build)
 - **Windows 10 or Windows 11** (64-bit)
-- **Node.js 18+** (includes `npm`) — required if building from source rather than installing a standalone `.exe` binary
+- **Node.js 18+** (includes `npm`) — verified automatically by the installer (can auto-install via `winget` if missing)
 - **Optional:** `ffmpeg.exe` on `PATH` (for future native AMD `d3d11va` + `h264_amf` clipping)
 - **Optional:** Ollama or LM Studio running locally (Vulkan backend recommended on AMD GPUs)
 
