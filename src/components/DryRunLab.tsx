@@ -50,10 +50,10 @@ export function DryRunLab({
   onInspectJob,
   onOpenSettings,
 }: DryRunLabProps) {
-  const [selectedProfileId, setSelectedProfileId] = useState<string>('vod_10gb_max');
+  const [selectedProfileId, setSelectedProfileId] = useState<string>('vod_50gb_max');
   const [useCustomBuilder, setUseCustomBuilder] = useState<boolean>(false);
-  const [customSizeGb, setCustomSizeGb] = useState<number>(10.0);
-  const [customDurationMin, setCustomDurationMin] = useState<number>(210);
+  const [customSizeGb, setCustomSizeGb] = useState<number>(50.0);
+  const [customDurationMin, setCustomDurationMin] = useState<number>(660);
   const [customCodec, setCustomCodec] = useState<VideoContainerCodec>('mp4_h264');
   const [customHasWebcam, setCustomHasWebcam] = useState<boolean>(true);
 
@@ -123,13 +123,13 @@ export function DryRunLab({
         </div>
       )}
 
-      {/* Over-10 GB Hard Rejection Notice */}
+      {/* Over-50 GB Hard Rejection Notice */}
       {!preflightGate.allowed && !preflightGate.canUnlockByDisablingTestMode && (
         <div className="flex flex-col gap-3 rounded-lg border border-red-500/40 bg-red-500/10 p-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-sm font-semibold text-red-300">
               <ShieldAlert className="h-4 w-4 shrink-0" />
-              <span>Exceeds 10 GB Full Mode Browser Cap</span>
+              <span>Exceeds 50 GB Local Full Mode Cap</span>
             </div>
             <p className="text-sm text-slate-200 max-w-3xl">
               {preflightGate.message}
@@ -156,7 +156,7 @@ export function DryRunLab({
                   Virtual Large-File Harness
                 </h2>
                 <p className="mt-1 text-xs text-slate-400">
-                  Exercises 1 GB Test Mode and 10 GB Full Mode streaming logic with zero real files and zero token usage.
+                  Exercises 1 GB Test Mode and 50 GB local Full Mode streaming logic with zero real files and zero token usage.
                 </p>
               </div>
               <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-[#0B0F17] p-1">
@@ -215,7 +215,7 @@ export function DryRunLab({
                         ) : gate.canUnlockByDisablingTestMode ? (
                           <span className="text-amber-400">Needs Full Mode</span>
                         ) : (
-                          <span className="text-red-400">Over 10 GB Cap</span>
+                          <span className="text-red-400">Over 50 GB Cap</span>
                         )}
                       </div>
                     </button>
@@ -236,19 +236,19 @@ export function DryRunLab({
                   <input
                     id="custom-size-slider"
                     type="range"
-                    min={0.1}
-                    max={12.0}
-                    step={0.1}
+                    min={0.5}
+                    max={55.0}
+                    step={0.5}
                     value={customSizeGb}
                     onChange={(e) => setCustomSizeGb(Number(e.target.value))}
                     className="w-full accent-blue-500 cursor-pointer"
                   />
                   <div className="flex justify-between text-xs text-slate-500 font-mono tabular-nums">
-                    <span>0.1 GB</span>
-                    <span>1.0 GB (Test Cap)</span>
-                    <span>4.0 GB (uint32)</span>
-                    <span>10.0 GB (Full Cap)</span>
-                    <span>12.0 GB</span>
+                    <span>0.5 GB</span>
+                    <span>1 GB (Test)</span>
+                    <span>4 GB (uint32)</span>
+                    <span>50 GB (Full Cap)</span>
+                    <span>55 GB</span>
                   </div>
                 </div>
 
@@ -261,7 +261,7 @@ export function DryRunLab({
                       id="custom-duration"
                       type="number"
                       min={5}
-                      max={480}
+                      max={960}
                       value={customDurationMin}
                       onChange={(e) => setCustomDurationMin(Math.max(5, Number(e.target.value) || 5))}
                       className="w-full rounded-md border border-slate-700 bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 font-mono tabular-nums focus:border-blue-500 focus:outline-none"
@@ -453,7 +453,7 @@ export function DryRunLab({
                 <SlidersHorizontal className="h-6 w-6 text-slate-500 mx-auto" />
                 <p className="text-sm text-slate-300">No dry run executed yet</p>
                 <p className="text-xs text-slate-500">
-                  Run a single profile or the 6-case verification matrix to audit 10 GB memory safety.
+                  Run a single profile or the 6-case verification matrix to audit 50 GB memory safety.
                 </p>
               </div>
             )}
@@ -474,7 +474,7 @@ export function DryRunLab({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-6 py-4">
             <div>
               <h3 className="text-sm font-semibold text-slate-100">
-                10 GB Pipeline Safety Audit ({latestJob.source_name})
+                50 GB Pipeline Safety Audit ({latestJob.source_name})
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
                 Verifies file gating, 64-bit byte offsets, flat heap bounds, WORKERFS output limits, and zero-token constraints.
@@ -544,7 +544,7 @@ export function DryRunLab({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-6 py-4">
             <div>
               <h3 className="text-sm font-semibold text-slate-100">
-                6-Case Boundary Verification Matrix ({settings.isTestMode ? 'Test Mode · 1 GB Cap' : 'Full Mode · 10 GB Cap'})
+                6-Case Boundary Verification Matrix ({settings.isTestMode ? 'Test Mode · 1 GB Cap' : 'Full Mode · 50 GB Cap'})
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
                 Click any completed row to inspect its synthetic timeline, candidate scores, and template titles.
@@ -588,7 +588,7 @@ export function DryRunLab({
                         ) : row.status === 'blocked_test_mode' ? (
                           <span className="text-amber-400">Blocked (Test Mode 1 GB)</span>
                         ) : (
-                          <span className="text-red-400">Rejected (Over 10 GB)</span>
+                          <span className="text-red-400">Rejected (Over 50 GB)</span>
                         )}
                       </td>
                       <td className="py-3 px-4 text-right font-mono text-xs text-slate-300 tabular-nums">

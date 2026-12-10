@@ -6,6 +6,7 @@ import {
   getFeatureLimits,
 } from '../config/featureLimits';
 import type { MediaEngineMode, VideoContainerCodec } from '../types/cutbench';
+import { releaseMediaResources } from './edgeSnapping';
 
 export interface MediaSourceDescriptor {
   name: string;
@@ -69,8 +70,8 @@ export class BrowserStreamingMediaProcessor implements MediaProcessor {
     // - Streaming PCM RMS ring buffer: 10s mono 16kHz Float32 (~0.64 MiB) + AudioDecoder pool (~18 MiB)
     // - Reusable 640x360 frame canvas + MediaPipe WebGL session (~28 MiB)
     // - IndexedDB metadata & UI state (~16 MiB)
-    // - Minor overhead scaling logarithmically for seek index table on multi-hour files (max ~14 MiB at 10 GB)
-    const seekIndexOverheadMb = Math.min(14, Math.round(Math.log2(Math.max(2, totalSlices)) * 1.15));
+    // - Minor overhead scaling logarithmically for seek index table on multi-hour files (max ~18 MiB at 50 GB)
+    const seekIndexOverheadMb = Math.min(18, Math.round(Math.log2(Math.max(2, totalSlices)) * 1.15));
     const estimatedPeakHeapMb = Number((70 + seekIndexOverheadMb).toFixed(1));
 
     // What naive arrayBuffer() + decodeAudioData() + MEMFS writeFile() would allocate:
@@ -78,7 +79,7 @@ export class BrowserStreamingMediaProcessor implements MediaProcessor {
     const uncompressedPcmMb = (source.durationSec * 48000 * 2 * 4) / BYTES_PER_MB;
     const naiveHeapMb = Math.round(rawFileMb + uncompressedPcmMb);
 
-    // Sample 1 frame every 2s for <= 30m clips, scaling cleanly to every 4s for 3+ hour 10 GB VODs
+    // Sample 1 frame every 2s for <= 30m clips, scaling cleanly to every 4s for multi-hour 50 GB VODs
     const frameSampleIntervalSec = source.durationSec > 5400 ? 4 : source.durationSec > 1800 ? 3 : 2;
     const sampledFrameCount = Math.max(1, Math.floor(source.durationSec / frameSampleIntervalSec));
 
@@ -122,8 +123,7 @@ export class BrowserStreamingMediaProcessor implements MediaProcessor {
       video.preload = 'metadata';
       video.muted = true;
       const cleanup = () => {
-        video.removeAttribute('src');
-        video.load();
+        releaseMediaResources(video);
       };
       video.onloadedmetadata = () => {
         const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 600;

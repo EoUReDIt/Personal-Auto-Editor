@@ -5,7 +5,7 @@ export function ArchitectureMatrix() {
     {
       capability: 'Max Video File Size',
       testMode: `${TEST_MODE_CAP_GB} GB (1,073,741,824 B)`,
-      fullMode: `${FULL_MODE_CAP_GB} GB (10,737,418,240 B)`,
+      fullMode: `${FULL_MODE_CAP_GB} GB (53,687,091,200 B · Local PC)`,
     },
     {
       capability: '64-Bit Streaming Offset Engine',
@@ -67,10 +67,10 @@ export function ArchitectureMatrix() {
       <section className="rounded-lg border border-slate-800 bg-[#111827] overflow-hidden">
         <div className="border-b border-slate-800 px-6 py-4">
           <h2 className="text-base font-semibold text-slate-100">
-            Test Mode (1 GB) vs. Updated Full Mode (10 GB)
+            Test Mode (1 GB) vs. Local Full Mode (50 GB)
           </h2>
           <p className="mt-1 text-xs text-slate-400">
-            Both modes execute the identical streaming pipeline so 1 GB dry runs accurately validate the 10 GB architecture.
+            Both modes execute the identical streaming pipeline so 1 GB dry runs accurately validate the 50 GB local architecture.
           </p>
         </div>
         <div className="overflow-x-auto">
@@ -79,7 +79,7 @@ export function ArchitectureMatrix() {
               <tr className="border-b border-slate-800 bg-[#0E1420] text-xs font-medium text-slate-400">
                 <th className="py-3 pl-6 pr-4">Capability</th>
                 <th className="py-3 px-4">Test Mode ON (1 GB)</th>
-                <th className="py-3 pl-4 pr-6">Full Mode (10 GB)</th>
+                <th className="py-3 pl-4 pr-6">Full Mode (50 GB Local)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/80 text-sm">

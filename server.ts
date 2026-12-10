@@ -16,6 +16,7 @@ import {
   readRunLog,
   resetRunLog,
 } from './src/server/runLogger.ts';
+import { parseAiJsonWithFallback } from './src/engine/aiResponseParser.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -41,6 +42,10 @@ interface AnalyzeRequestBody {
   presetName?: string;
   narrativePromptStyle?: string;
   titleTemplates?: string[];
+  cuttingRules?: Record<string, unknown>;
+  framingTemplateId?: string;
+  framingGuidance?: string;
+  audioExcitementPeaks?: Array<{ sec: number; rmsDb: number; relativeSpikeDb: number }>;
   candidates?: CandidateInput[];
   customEndpoint?: {
     baseUrl?: string;
@@ -153,7 +158,7 @@ async function createServer() {
     const isTestMode = Boolean(body.testMode ?? true);
     const dryRun = Boolean(body.dryRun ?? true);
     const providerMode = body.providerMode ?? 'dry_run';
-    const modeTag = isTestMode ? 'test_mode_1gb' : 'full_mode_10gb';
+    const modeTag = isTestMode ? 'test_mode_1gb' : 'full_mode_50gb';
 
     try {
       const limits = getFeatureLimits(isTestMode);
@@ -215,6 +220,7 @@ async function createServer() {
           details: {
             http_status: 200,
             preset_name: body.presetName ?? 'default',
+            framing_template_id: body.framingTemplateId ?? null,
             incoming_candidates: incomingCandidates.length,
             candidates_analyzed: cappedCandidates.length,
             fallback_reason: reason,
@@ -297,25 +303,47 @@ async function createServer() {
 
         const promptPayload = {
           style: body.narrativePromptStyle ?? 'High-energy gaming highlight titles under 55 chars.',
+          preset_name: body.presetName ?? 'default',
+          cutting_rules: body.cuttingRules ?? null,
+          framing_template_id: body.framingTemplateId ?? null,
+          framing_guidance: body.framingGuidance ?? null,
+          audio_excitement_peaks: Array.isArray(body.audioExcitementPeaks)
+            ? body.audioExcitementPeaks.slice(0, 24)
+            : [],
           candidates: cappedCandidates,
         };
 
-        const upstream = await fetch(endpoint, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            model,
-            response_format: { type: 'json_object' },
-            messages: [
-              {
-                role: 'system',
-                content:
-                  'You are Personal Auto Editor Narrative AI. Return strict JSON: {"clip_content":[{"candidate_id":"...","content_type":"title","text":"...","narrative_primary_family":"..."}]}.',
-              },
-              { role: 'user', content: JSON.stringify(promptPayload) },
-            ],
-          }),
-        });
+        const isLocalEndpoint =
+          safeBaseUrl.includes('localhost') ||
+          safeBaseUrl.includes('127.0.0.1') ||
+          safeBaseUrl.includes('::1');
+        const timeoutMs = isLocalEndpoint ? 300_000 : 85_000;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+        let upstream: Response;
+        try {
+          upstream = await fetch(endpoint, {
+            method: 'POST',
+            headers,
+            signal: controller.signal,
+            body: JSON.stringify({
+              model,
+              temperature: 0.2,
+              response_format: { type: 'json_object' },
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'You are Personal Auto Editor Narrative AI. Respect cutting_rules (pacing, AFK/silence removal, dramatic pause protection), framing_guidance, and audio_excitement_peaks (loudness/laughter spikes even during visually calm frames). Return strict JSON: {"clip_content":[{"candidate_id":"...","content_type":"title","text":"...","narrative_primary_family":"...","cropPosition":"top|center|bottom","horizontalPosition":"left|center|right"}]}.',
+                },
+                { role: 'user', content: JSON.stringify(promptPayload) },
+              ],
+            }),
+          });
+        } finally {
+          clearTimeout(timer);
+        }
 
         if (!upstream.ok) {
           const errText = await upstream.text();
@@ -348,14 +376,7 @@ async function createServer() {
           usage?: { prompt_tokens?: number; completion_tokens?: number };
         };
         const rawText = completion.choices?.[0]?.message?.content ?? '{}';
-        const parsed = JSON.parse(rawText) as {
-          clip_content?: Array<{
-            candidate_id: string;
-            content_type?: string;
-            text: string;
-            narrative_primary_family?: string;
-          }>;
-        };
+        const parsed = parseAiJsonWithFallback(rawText, cappedCandidates, 'Highlight Moment');
 
         const tokensIn = completion.usage?.prompt_tokens ?? 0;
         const tokensOut = completion.usage?.completion_tokens ?? 0;
@@ -370,14 +391,16 @@ async function createServer() {
           runOutcome: 'completed',
           tokensIn,
           tokensOut,
-          summary: `Live Custom Provider (${model}) analyzed ${cappedCandidates.length} candidates.`,
+          summary: `Live Custom Provider (${model}) analyzed ${cappedCandidates.length} candidates (${parsed.parseTier}).`,
           details: {
             http_status: 200,
             endpoint,
             model,
+            parse_tier: parsed.parseTier,
+            audio_peaks_sent: promptPayload.audio_excitement_peaks.length,
             has_custom_api_key: Boolean(apiKey),
             candidates_analyzed: cappedCandidates.length,
-            titles_returned: parsed.clip_content?.length ?? 0,
+            titles_returned: parsed.clip_content.length,
             tokens_in: tokensIn,
             tokens_out: tokensOut,
             duration_ms: Date.now() - startedAt,
@@ -385,17 +408,23 @@ async function createServer() {
         });
 
         res.json({
-          narrative_status: 'completed',
-          narrative_fallback_reason: null,
+          narrative_status:
+            parsed.parseTier === 'deterministic_fallback' ? 'fallback' : 'completed',
+          narrative_fallback_reason:
+            parsed.parseTier === 'deterministic_fallback' ? 'malformed_json_fallback' : null,
+          parseTier: parsed.parseTier,
           tokens: {
             input: tokensIn,
             output: tokensOut,
           },
           candidatesAnalyzed: cappedCandidates.length,
-          clip_content: (parsed.clip_content ?? []).map((item) => ({
+          clip_content: parsed.clip_content.map((item) => ({
             candidate_id: item.candidate_id,
             content_type: 'title',
             text: item.text,
+            narrative_primary_family: item.narrative_primary_family,
+            cropPosition: item.cropPosition,
+            horizontalPosition: item.horizontalPosition,
             generator: `custom:${model}`,
           })),
         });
@@ -431,15 +460,25 @@ async function createServer() {
         },
       });
 
+      const audioPeaksForGemini = Array.isArray(body.audioExcitementPeaks)
+        ? body.audioExcitementPeaks.slice(0, 24)
+        : [];
+
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
         contents: JSON.stringify({
           style: body.narrativePromptStyle ?? 'High-energy gaming highlight titles under 55 chars.',
+          preset_name: body.presetName ?? 'default',
+          cutting_rules: body.cuttingRules ?? null,
+          framing_template_id: body.framingTemplateId ?? null,
+          framing_guidance: body.framingGuidance ?? null,
+          audio_excitement_peaks: audioPeaksForGemini,
           candidates: cappedCandidates,
         }),
         config: {
+          temperature: 0.2,
           systemInstruction:
-            'You are Personal Auto Editor Narrative AI. Score each gameplay highlight candidate and return punchy titles matching the requested JSON schema.',
+            'You are Personal Auto Editor Narrative AI. Score each video highlight candidate respecting cutting_rules (fast-paced action vs. story dialogue preservation vs. AFK/dead-air removal), framing_guidance, and audio_excitement_peaks (catch audio/laughter reactions even when frames look calm). Return punchy titles and crop hints matching the requested JSON schema.',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -452,6 +491,8 @@ async function createServer() {
                     candidate_id: { type: Type.STRING },
                     text: { type: Type.STRING },
                     narrative_primary_family: { type: Type.STRING },
+                    cropPosition: { type: Type.STRING },
+                    horizontalPosition: { type: Type.STRING },
                   },
                 },
               },
@@ -460,13 +501,11 @@ async function createServer() {
         },
       });
 
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
-        clip_content?: Array<{
-          candidate_id: string;
-          text: string;
-          narrative_primary_family?: string;
-        }>;
-      };
+      const parsed = parseAiJsonWithFallback(
+        (response.text ?? '{}').trim(),
+        cappedCandidates,
+        'Highlight Moment'
+      );
 
       const tokensIn = response.usageMetadata?.promptTokenCount ?? 0;
       const tokensOut = response.usageMetadata?.candidatesTokenCount ?? 0;
@@ -481,12 +520,14 @@ async function createServer() {
         runOutcome: 'completed',
         tokensIn,
         tokensOut,
-        summary: `Live Server Gemini (gemini-4-hydrogen) analyzed ${cappedCandidates.length} candidates.`,
+        summary: `Live Server Gemini (gemini-4-hydrogen) analyzed ${cappedCandidates.length} candidates (${parsed.parseTier}).`,
         details: {
           http_status: 200,
           model: 'gemini-4-hydrogen',
+          parse_tier: parsed.parseTier,
+          audio_peaks_sent: audioPeaksForGemini.length,
           candidates_analyzed: cappedCandidates.length,
-          titles_returned: parsed.clip_content?.length ?? 0,
+          titles_returned: parsed.clip_content.length,
           tokens_in: tokensIn,
           tokens_out: tokensOut,
           duration_ms: Date.now() - startedAt,
@@ -494,17 +535,23 @@ async function createServer() {
       });
 
       res.json({
-        narrative_status: 'completed',
-        narrative_fallback_reason: null,
+        narrative_status:
+          parsed.parseTier === 'deterministic_fallback' ? 'fallback' : 'completed',
+        narrative_fallback_reason:
+          parsed.parseTier === 'deterministic_fallback' ? 'malformed_json_fallback' : null,
+        parseTier: parsed.parseTier,
         tokens: {
           input: tokensIn,
           output: tokensOut,
         },
         candidatesAnalyzed: cappedCandidates.length,
-        clip_content: (parsed.clip_content ?? []).map((item) => ({
+        clip_content: parsed.clip_content.map((item) => ({
           candidate_id: item.candidate_id,
           content_type: 'title',
           text: item.text,
+          narrative_primary_family: item.narrative_primary_family,
+          cropPosition: item.cropPosition,
+          horizontalPosition: item.horizontalPosition,
           generator: 'server:gemini-4-hydrogen',
         })),
       });
@@ -557,7 +604,7 @@ async function createServer() {
       source: 'server',
       category: 'server_start',
       level: 'info',
-      mode: process.env.DEFAULT_TEST_MODE === 'false' ? 'full_mode_10gb' : 'test_mode_1gb',
+      mode: process.env.DEFAULT_TEST_MODE === 'false' ? 'full_mode_50gb' : 'test_mode_1gb',
       summary: `Server started on port ${PORT} (${isProduction ? 'production' : 'development'}).`,
       details: {
         port: PORT,

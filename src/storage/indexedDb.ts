@@ -97,13 +97,47 @@ export async function loadStoredPresets(): Promise<PresetConfig[]> {
       req.onsuccess = () => resolve((req.result as PresetConfig[]) ?? []);
       req.onerror = () => reject(req.error);
     });
-    if (existing.length > 0) {
-      return existing;
+
+    const existingByName = new Map(existing.map((p) => [p.name, p]));
+    const merged: PresetConfig[] = [];
+
+    for (const def of DEFAULT_PRESETS) {
+      const stored = existingByName.get(def.name);
+      if (stored) {
+        const normalized: PresetConfig = {
+          ...def,
+          ...stored,
+          scoring_weights: { ...def.scoring_weights, ...(stored.scoring_weights ?? {}) },
+          signal_weights: { ...def.signal_weights, ...(stored.signal_weights ?? {}) },
+          cutting_rules: { ...def.cutting_rules, ...(stored.cutting_rules ?? {}) },
+          keyword_lists: { ...def.keyword_lists, ...(stored.keyword_lists ?? {}) },
+          ai_settings: { ...def.ai_settings, ...(stored.ai_settings ?? {}) },
+        };
+        if (!stored.cutting_rules) {
+          await saveStoredPreset(normalized);
+        }
+        merged.push(normalized);
+      } else {
+        await saveStoredPreset(def);
+        merged.push(def);
+      }
     }
-    for (const preset of DEFAULT_PRESETS) {
-      await saveStoredPreset(preset);
+
+    // Also keep any custom user-created presets not in DEFAULT_PRESETS
+    for (const stored of existing) {
+      if (!DEFAULT_PRESETS.some((d) => d.name === stored.name)) {
+        merged.push({
+          ...DEFAULT_PRESETS[0],
+          ...stored,
+          cutting_rules: {
+            ...DEFAULT_PRESETS[0].cutting_rules,
+            ...(stored.cutting_rules ?? {}),
+          },
+        });
+      }
     }
-    return DEFAULT_PRESETS;
+
+    return merged;
   } catch {
     return DEFAULT_PRESETS;
   }

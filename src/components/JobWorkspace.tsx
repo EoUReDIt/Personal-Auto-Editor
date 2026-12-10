@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import {
-  Download,
+  Scissors,
   Film,
   FileVideo,
   AlertTriangle,
@@ -8,6 +8,11 @@ import {
   Play,
   Sparkles,
   CheckCircle2,
+  RefreshCw,
+  Wand2,
+  Layers,
+  Save,
+  Upload,
 } from 'lucide-react';
 import {
   evaluateFileSizeGate,
@@ -15,7 +20,16 @@ import {
   formatTimestamp,
   getFeatureLimits,
 } from '../config/featureLimits';
+import { estimateClipBytes } from '../engine/mediaProcessor';
+import { getFramingTemplate, triggerBlobDownload, type VideoExportOptions } from '../engine/videoExporter';
+import {
+  computeTotalDuration,
+  fitCandidatesToTarget,
+} from '../engine/highlightPolicy';
+import { refineCandidateEdgesFromFile } from '../engine/edgeSnapping';
+import { generateEditSeedPool, type EditSeedId } from '../engine/seedPoolGenerator';
 import { recordClientRunLog } from '../utils/runLogClient';
+import { VideoExportStudio } from './VideoExportStudio';
 import type {
   ClipCandidate,
   CutBenchSettings,
@@ -25,10 +39,13 @@ import type {
 
 interface JobWorkspaceProps {
   job: DryRunJobRecord | null;
+  sourceFile: File | null;
+  sourcePreviewUrl: string | null;
   settings: CutBenchSettings;
   activePreset: PresetConfig;
   customApiKey: string;
   onRunRealFileDryRun: (file: File, overrideTestMode?: boolean) => Promise<string | null>;
+  onReanalyzeWithPreset: () => Promise<void>;
   onDisableTestMode: () => void;
   onUpdateJob: (job: DryRunJobRecord) => void;
   onSwitchToLab: () => void;
@@ -36,18 +53,23 @@ interface JobWorkspaceProps {
 
 export function JobWorkspace({
   job,
+  sourceFile,
+  sourcePreviewUrl,
   settings,
   activePreset,
   customApiKey,
   onRunRealFileDryRun,
+  onReanalyzeWithPreset,
   onDisableTestMode,
   onUpdateJob,
   onSwitchToLab,
 }: JobWorkspaceProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const sessionInputRef = useRef<HTMLInputElement | null>(null);
+  const playerVideoRef = useRef<HTMLVideoElement | null>(null);
+  const exportStudioRef = useRef<HTMLDivElement | null>(null);
   const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
   const [filterMode, setFilterMode] = useState<'all' | 'selected' | 'capped'>('selected');
-  const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null);
   const [fileGateWarning, setFileGateWarning] = useState<{
     file: File;
     message: string;
@@ -56,8 +78,25 @@ export function JobWorkspace({
   const [liveStatus, setLiveStatus] = useState<string | null>(null);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [isRunningLiveAi, setIsRunningLiveAi] = useState<boolean>(false);
+  const [isSnappingEdges, setIsSnappingEdges] = useState<boolean>(false);
+  const [targetDurationSec, setTargetDurationSec] = useState<number>(
+    job?.session_state?.targetDurationSec ?? 90
+  );
 
   const limits = useMemo(() => getFeatureLimits(settings.isTestMode), [settings.isTestMode]);
+
+  // 4-Seed Variation Pool (0 extra AI cost, deduplicated at similarity > 0.88)
+  const seedVariations = useMemo(() => {
+    if (!job || job.candidates.length === 0) return [];
+    return generateEditSeedPool(job.candidates, job.source_duration_sec);
+  }, [job?.id, job?.source_duration_sec, job?.candidates.length]);
+
+  const activeSeedId: EditSeedId = job?.session_state?.activeSeedId ?? 'balanced';
+
+  const selectedTotalDurationSec = useMemo(() => {
+    if (!job) return 0;
+    return computeTotalDuration(job.candidates.filter((c) => c.status === 'selected'));
+  }, [job?.candidates]);
 
   const filteredCandidates = useMemo(() => {
     if (!job) return [];
@@ -100,7 +139,7 @@ export function JobWorkspace({
       void recordClientRunLog({
         category: 'local_file_probe',
         level: 'warn',
-        mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_10gb',
+        mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_50gb',
         dry_run: settings.dryRunOnly,
         provider_mode: settings.providerMode,
         runOutcome: 'blocked',
@@ -116,18 +155,15 @@ export function JobWorkspace({
     }
 
     try {
-      const nextUrl = await onRunRealFileDryRun(file, effectiveTestMode);
-      if (localPreviewUrl) {
-        URL.revokeObjectURL(localPreviewUrl);
-      }
-      setLocalPreviewUrl(nextUrl);
+      await onRunRealFileDryRun(file, effectiveTestMode);
+      setLiveStatus(`Loaded "${file.name}" (${formatBytes(file.size)}) for real video cutting & export.`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to probe selected file.';
       setLiveError(msg);
       void recordClientRunLog({
         category: 'local_file_probe',
         level: 'error',
-        mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_10gb',
+        mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_50gb',
         dry_run: settings.dryRunOnly,
         provider_mode: settings.providerMode,
         runOutcome: 'error',
@@ -135,6 +171,36 @@ export function JobWorkspace({
         details: { file_name: file.name, file_size_bytes: file.size },
       });
     }
+  }
+
+  function handleSelectCandidate(cand: ClipCandidate) {
+    setSelectedCandidateId(cand.id);
+    if (playerVideoRef.current && sourcePreviewUrl) {
+      playerVideoRef.current.currentTime = Math.max(0, cand.start_sec);
+    }
+  }
+
+  function handleUpdateCandidateTiming(candidateId: string, startSec: number, endSec: number) {
+    if (!job) return;
+    const durationSec = Math.max(1, endSec - startSec);
+    const updatedCandidates = job.candidates.map((cand) => {
+      if (cand.id !== candidateId) return cand;
+      return {
+        ...cand,
+        start_sec: startSec,
+        end_sec: endSec,
+        duration_sec: durationSec,
+        estimated_clip_bytes: estimateClipBytes(
+          job.source_size_bytes,
+          job.source_duration_sec,
+          durationSec
+        ),
+      };
+    });
+    onUpdateJob({
+      ...job,
+      candidates: updatedCandidates,
+    });
   }
 
   function handleExportCutlist(batch: boolean) {
@@ -150,7 +216,7 @@ export function JobWorkspace({
       dry_run_manifest: true,
       source_name: job.source_name,
       source_size_bytes: job.source_size_bytes,
-      mode: job.test_mode_active ? 'test_mode_1gb' : 'full_mode_10gb',
+      mode: job.test_mode_active ? 'test_mode_1gb' : 'full_mode_50gb',
       export_scope: batch ? 'batch_all_selected' : 'single_clip',
       clips: targetCandidates.map((cand) => ({
         candidate_id: cand.id,
@@ -176,6 +242,175 @@ export function JobWorkspace({
     URL.revokeObjectURL(url);
   }
 
+  function handlePersistExportOptions(opts: VideoExportOptions) {
+    if (!job) return;
+    const prevSerialized = JSON.stringify(job.session_state?.exportOptions ?? null);
+    const nextSerialized = JSON.stringify(opts);
+    if (prevSerialized === nextSerialized) return;
+    onUpdateJob({
+      ...job,
+      session_state: {
+        ...(job.session_state ?? {}),
+        exportOptions: opts as unknown as Record<string, unknown>,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+  }
+
+  function handleFitTargetDuration(requestedSec: number) {
+    if (!job) return;
+    setTargetDurationSec(requestedSec);
+    const selected = job.candidates.filter((c) => c.status === 'selected');
+    const isFast = activePreset.cutting_rules.pacing_profile === 'fast_paced';
+    const fitted = fitCandidatesToTarget(
+      selected,
+      requestedSec,
+      job.source_duration_sec,
+      isFast
+    );
+    const fittedMap = new Map(fitted.items.map((c) => [c.id, c]));
+    const updatedCandidates = job.candidates.map((c) => {
+      if (c.status !== 'selected') return c;
+      const kept = fittedMap.get(c.id);
+      if (!kept) {
+        return { ...c, status: 'capped_by_test_mode' as const };
+      }
+      return {
+        ...kept,
+        estimated_clip_bytes: estimateClipBytes(
+          job.source_size_bytes,
+          job.source_duration_sec,
+          kept.duration_sec
+        ),
+      };
+    });
+
+    onUpdateJob({
+      ...job,
+      candidates: updatedCandidates,
+      session_state: {
+        ...(job.session_state ?? {}),
+        targetDurationSec: requestedSec,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    setLiveStatus(
+      `Fitted ${fitted.items.length} clips to ${fitted.totalDurationSec}s (target ${fitted.effectiveTargetSec}s ±5%: ${fitted.lowerBoundSec}s–${fitted.upperBoundSec}s).`
+    );
+  }
+
+  function handleApplySeed(seedId: EditSeedId) {
+    if (!job) return;
+    const seed = seedVariations.find((s) => s.id === seedId);
+    if (!seed) return;
+    const seedIds = new Set(seed.candidates.map((c) => c.id));
+    const others = job.candidates
+      .filter((c) => !seedIds.has(c.id))
+      .map((c) => ({ ...c, status: 'capped_by_test_mode' as const }));
+    const nextCandidates = [
+      ...seed.candidates.map((c) => ({
+        ...c,
+        status: 'selected' as const,
+        estimated_clip_bytes: estimateClipBytes(
+          job.source_size_bytes,
+          job.source_duration_sec,
+          c.duration_sec
+        ),
+      })),
+      ...others,
+    ];
+    onUpdateJob({
+      ...job,
+      candidates: nextCandidates,
+      session_state: {
+        ...(job.session_state ?? {}),
+        activeSeedId: seedId,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    setSelectedCandidateId(seed.candidates[0]?.id ?? null);
+    setLiveStatus(
+      `Switched to ${seed.label} (${seed.candidates.length} clips · ${seed.totalDurationSec}s · 0 AI tokens).`
+    );
+  }
+
+  async function handleSnapCutEdges() {
+    if (!job || !sourceFile) {
+      setLiveError('Load a local video file first so visual shot-boundary and speech-safe audio snapping can scan real frames.');
+      return;
+    }
+    setLiveError(null);
+    setIsSnappingEdges(true);
+    try {
+      const enableSpeech =
+        activePreset.cutting_rules.pacing_profile === 'story_rpg' ||
+        activePreset.cutting_rules.pacing_profile === 'talking_head' ||
+        activePreset.cutting_rules.pacing_profile === 'balanced';
+
+      const summary = await refineCandidateEdgesFromFile({
+        sourceFile,
+        candidates: job.candidates,
+        sourceDurationSec: job.source_duration_sec,
+        effectiveTargetSec: targetDurationSec,
+        enableSpeechSnap: enableSpeech,
+        onProgress: (msg) => setLiveStatus(msg),
+      });
+
+      const snapNote = `Edge Snap: ${summary.visualSnapsApplied} visual shot snaps, ${summary.audioSnapsApplied} speech-safe snaps, ${summary.revertedByGuardrail} reverted by ±5% guardrail${summary.audioSkippedReason ? ` (${summary.audioSkippedReason})` : ''}.`;
+
+      onUpdateJob({
+        ...job,
+        candidates: summary.candidates,
+        session_state: {
+          ...(job.session_state ?? {}),
+          audioExcitementPeaks:
+            summary.excitementPeaks.length > 0
+              ? summary.excitementPeaks
+              : job.session_state?.audioExcitementPeaks,
+          lastSnapSummary: snapNote,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+      setLiveStatus(snapNote);
+    } catch (err) {
+      setLiveError(err instanceof Error ? err.message : 'Edge snapping failed.');
+    } finally {
+      setIsSnappingEdges(false);
+    }
+  }
+
+  function handleExportSessionProject() {
+    if (!job) return;
+    const payload = {
+      schema: 'personal-auto-editor-session/v1',
+      exportedAt: new Date().toISOString(),
+      job,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const stem = job.source_name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_');
+    triggerBlobDownload(blob, `${stem}.cutbench-session.json`);
+    setLiveStatus(`Saved full editing session (${stem}.cutbench-session.json) including trims, seeds & export presets.`);
+  }
+
+  async function handleImportSessionProject(file: File | null) {
+    if (!file) return;
+    setLiveError(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as { schema?: string; job?: DryRunJobRecord };
+      if (!parsed.job || !parsed.job.id || !Array.isArray(parsed.job.candidates)) {
+        throw new Error('Invalid session file: expected a Personal Auto Editor .cutbench-session.json export.');
+      }
+      onUpdateJob(parsed.job);
+      if (parsed.job.session_state?.targetDurationSec) {
+        setTargetDurationSec(parsed.job.session_state.targetDurationSec);
+      }
+      setLiveStatus(`Restored editing session "${parsed.job.source_name}" (${parsed.job.candidates.length} candidates).`);
+    } catch (err) {
+      setLiveError(err instanceof Error ? err.message : 'Failed to import session JSON.');
+    }
+  }
+
   async function handleRunLiveServerAnalysis() {
     if (!job) return;
     setLiveError(null);
@@ -183,6 +418,19 @@ export function JobWorkspace({
     setIsRunningLiveAi(true);
     try {
       const selected = job.candidates.filter((c) => c.status === 'selected');
+      // ISS-005: Feed real decoded audio excitement peaks (or loudness profile spikes) into AI prompt
+      const audioExcitementPeaks =
+        job.session_state?.audioExcitementPeaks &&
+        job.session_state.audioExcitementPeaks.length > 0
+          ? job.session_state.audioExcitementPeaks
+          : job.loudness_profile
+              .filter((b) => b.isSpike)
+              .map((b) => ({
+                sec: b.minute * 60,
+                rmsDb: b.rmsDb,
+                relativeSpikeDb: Number((b.rmsDb + 20).toFixed(1)),
+              }));
+
       const res = await fetch('/api/analyze-candidates', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -194,6 +442,12 @@ export function JobWorkspace({
           presetName: activePreset.name,
           narrativePromptStyle: activePreset.ai_settings.narrative_prompt_style,
           titleTemplates: activePreset.title_templates,
+          cuttingRules: activePreset.cutting_rules,
+          framingTemplateId: activePreset.cutting_rules.recommended_framing_template,
+          framingGuidance: getFramingTemplate(
+            activePreset.cutting_rules.recommended_framing_template
+          ).aiCropGuidance,
+          audioExcitementPeaks,
           customEndpoint:
             settings.providerMode === 'custom_provider'
               ? {
@@ -219,6 +473,38 @@ export function JobWorkspace({
       }
 
       const incomingTitles = Array.isArray(data.clip_content) ? data.clip_content : [];
+      const cropHintByCandidate = new Map<
+        string,
+        {
+          cropPosition?: 'top' | 'center' | 'bottom';
+          horizontalPosition?: 'left' | 'center' | 'right';
+        }
+      >();
+      incomingTitles.forEach(
+        (item: {
+          candidate_id: string;
+          cropPosition?: 'top' | 'center' | 'bottom';
+          horizontalPosition?: 'left' | 'center' | 'right';
+        }) => {
+          if (item.cropPosition || item.horizontalPosition) {
+            cropHintByCandidate.set(item.candidate_id, {
+              cropPosition: item.cropPosition,
+              horizontalPosition: item.horizontalPosition,
+            });
+          }
+        }
+      );
+
+      const updatedCandidates = job.candidates.map((cand) => {
+        const hint = cropHintByCandidate.get(cand.id);
+        if (!hint) return cand;
+        return {
+          ...cand,
+          crop_position: hint.cropPosition ?? cand.crop_position,
+          horizontal_position: hint.horizontalPosition ?? cand.horizontal_position,
+        };
+      });
+
       const updatedContent = [
         ...job.clip_content.filter((c) => c.content_type !== 'title'),
         ...incomingTitles.map(
@@ -239,13 +525,14 @@ export function JobWorkspace({
         narrative_fallback_reason: data.narrative_fallback_reason ?? null,
         tokens_in: data.tokens?.input ?? 0,
         tokens_out: data.tokens?.output ?? 0,
+        candidates: updatedCandidates,
         clip_content: updatedContent,
       });
 
       setLiveStatus(
         settings.dryRunOnly
           ? `Server dry-run endpoint verified (${data.candidatesAnalyzed} candidates · 0 tokens used).`
-          : `Live analysis completed (${data.candidatesAnalyzed} candidates · ${(data.tokens?.input ?? 0) + (data.tokens?.output ?? 0)} tokens).`
+          : `Live analysis completed (${data.candidatesAnalyzed} candidates · ${(data.tokens?.input ?? 0) + (data.tokens?.output ?? 0)} tokens${data.parseTier ? ` · ${data.parseTier}` : ''}).`
       );
     } catch (err) {
       setLiveError(err instanceof Error ? err.message : 'Request failed.');
@@ -261,7 +548,7 @@ export function JobWorkspace({
         <div className="space-y-1">
           <h2 className="text-base font-semibold text-slate-100">No Active Job Selected</h2>
           <p className="text-sm text-slate-400 max-w-md mx-auto">
-            Run a zero-file 10 GB dry run in the lab or select a job from the left queue to inspect its timeline, transcript segments, and generated clip titles.
+            Load a local video file or run a zero-file 50 GB dry run in the lab to inspect highlights, adjust trim boundaries, and export cut videos.
           </p>
         </div>
         <button
@@ -328,9 +615,12 @@ export function JobWorkspace({
           <input
             ref={fileInputRef}
             type="file"
-            accept="video/mp4,video/webm,video/x-matroska,.mp4,.mkv,.webm"
+            accept="video/mp4,video/webm,video/quicktime,video/x-matroska,.mp4,.mkv,.webm,.mov"
             className="hidden"
-            onChange={(e) => handleFileSelect(e.target.files?.[0] ?? null)}
+            onChange={(e) => {
+              void handleFileSelect(e.target.files?.[0] ?? null);
+              e.target.value = '';
+            }}
           />
           <button
             type="button"
@@ -338,7 +628,19 @@ export function JobWorkspace({
             className="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800/80 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <FileVideo className="h-3.5 w-3.5" />
-            <span>Probe Local Video ({limits.maxFileSizeLabel})</span>
+            <span>{sourceFile ? 'Change Video File' : `Load Local Video (${limits.maxFileSizeLabel})`}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              void onReanalyzeWithPreset();
+              setLiveStatus(`Re-scored highlights using preset "${activePreset.display_name}".`);
+            }}
+            className="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800/80 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RefreshCw className="h-3.5 w-3.5 text-slate-300" />
+            <span>Re-Score ({activePreset.display_name})</span>
           </button>
 
           <button
@@ -353,35 +655,166 @@ export function JobWorkspace({
                 ? 'Running...'
                 : settings.dryRunOnly
                 ? 'Verify Server Dry Run (0 Tokens)'
-                : 'Run Provider Analysis'}
+                : 'Run AI Provider Analysis'}
             </span>
           </button>
 
           <button
             type="button"
-            onClick={() => handleExportCutlist(false)}
-            disabled={!activeCandidate}
-            className="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800/80 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>Export Single</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleExportCutlist(true)}
-            disabled={!limits.allowBatchExport}
-            title={
-              limits.allowBatchExport
-                ? 'Download batch cutlist for all selected highlights'
-                : 'Batch export is unlocked when Test Mode is disabled (Full Mode 10 GB)'
+            onClick={() =>
+              exportStudioRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
             }
-            className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Download className="h-3.5 w-3.5" />
-            <span>{limits.allowBatchExport ? 'Batch Export' : 'Batch Export (Full Mode)'}</span>
+            <Scissors className="h-3.5 w-3.5" />
+            <span>Cut &amp; Export Video</span>
           </button>
         </div>
+      </div>
+
+      {/* Pipeline Refinement Bar: 4-Seed Variations, Target ±5% Guardrail, Shot/Speech Snapping & Session Save/Load */}
+      <section className="rounded-lg border border-slate-800 bg-[#111827] px-6 py-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Layers className="h-4 w-4 text-blue-400" />
+            <h3 className="text-sm font-semibold text-slate-100">
+              Edit Variations, Target-Length Guardrail (±5%) &amp; Edge Snapping
+            </h3>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={sessionInputRef}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={(e) => {
+                void handleImportSessionProject(e.target.files?.[0] ?? null);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={handleExportSessionProject}
+              className="inline-flex items-center gap-1.5 rounded border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700 cursor-pointer"
+            >
+              <Save className="h-3.5 w-3.5 text-blue-400" />
+              <span>Save Session</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => sessionInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700 cursor-pointer"
+            >
+              <Upload className="h-3.5 w-3.5 text-slate-300" />
+              <span>Load Session</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          {/* 4-Seed Variation Pool Switcher */}
+          <div className="lg:col-span-7 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-300">
+                Edit Seed Pool ({seedVariations.length} unique · 0 extra AI calls)
+              </span>
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                Active total: {selectedTotalDurationSec}s
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {seedVariations.map((seed) => {
+                const isActive = activeSeedId === seed.id;
+                return (
+                  <button
+                    key={seed.id}
+                    type="button"
+                    onClick={() => handleApplySeed(seed.id)}
+                    title={seed.description}
+                    className={`rounded-md border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                      isActive
+                        ? 'border-blue-500 bg-blue-500/15 text-slate-100'
+                        : 'border-slate-800 bg-[#0B0F17] text-slate-300 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold truncate">{seed.label.replace(/^Seed \d+ · /, '')}</div>
+                    <div className="mt-0.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                      {seed.candidates.length} cuts · {seed.totalDurationSec}s
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Target-Length Guardrail + Visual/Speech Edge Snapper */}
+          <div className="lg:col-span-5 flex flex-col justify-between gap-2.5 rounded-md border border-slate-800 bg-[#0B0F17] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-medium text-slate-300">
+                Target Reel Length (±5%)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={targetDurationSec}
+                  onChange={(e) => setTargetDurationSec(Number(e.target.value))}
+                  className="rounded border border-slate-700 bg-[#111827] px-2 py-1 font-mono text-xs text-slate-100"
+                >
+                  <option value={30}>30s Short</option>
+                  <option value={60}>60s Reel</option>
+                  <option value={90}>90s Highlight</option>
+                  <option value={120}>120s Recap</option>
+                  <option value={180}>180s Mini-VOD</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => handleFitTargetDuration(targetDurationSec)}
+                  className="rounded border border-blue-500/40 bg-blue-500/15 px-2.5 py-1 text-xs font-medium text-blue-100 hover:bg-blue-500/25 cursor-pointer"
+                >
+                  Fit ±5%
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 pt-2">
+              <span className="text-[11px] text-slate-400">
+                Visual shot-cut → Speech-safe silence → ±5% rollback
+              </span>
+              <button
+                type="button"
+                disabled={!sourceFile || isSnappingEdges}
+                onClick={handleSnapCutEdges}
+                title={
+                  sourceFile
+                    ? 'Scan ±1.5s cut edges for hard visual cuts & speech silence gaps'
+                    : 'Load a real local video file to run shot & speech edge snapping'
+                }
+                className="inline-flex items-center gap-1.5 rounded bg-slate-800 border border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Wand2 className="h-3.5 w-3.5 text-blue-400" />
+                <span>{isSnappingEdges ? 'Snapping...' : 'Snap Edges'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Real Video Auto-Cutter & Aspect-Ratio Export Studio */}
+      <div ref={exportStudioRef}>
+        <VideoExportStudio
+          job={job}
+          activeCandidate={activeCandidate}
+          activePreset={activePreset}
+          sourceFile={sourceFile}
+          sourcePreviewUrl={sourcePreviewUrl}
+          allowBatchExport={limits.allowBatchExport}
+          maxFileSizeLabel={limits.maxFileSizeLabel}
+          settings={settings}
+          onPickLocalFile={() => fileInputRef.current?.click()}
+          onUpdateCandidateTiming={handleUpdateCandidateTiming}
+          onPersistExportOptions={handlePersistExportOptions}
+          onExportCutlistJson={handleExportCutlist}
+        />
       </div>
 
       {/* Main Split: Player + Timeline on Left, Candidate Inspector on Right */}
@@ -389,9 +822,10 @@ export function JobWorkspace({
         <div className="xl:col-span-7 space-y-6">
           {/* Preview Viewport */}
           <div className="rounded-lg border border-slate-800 bg-[#111827] overflow-hidden">
-            {localPreviewUrl && !job.is_virtual_dry_run ? (
+            {sourcePreviewUrl && !job.is_virtual_dry_run ? (
               <video
-                src={localPreviewUrl}
+                ref={playerVideoRef}
+                src={sourcePreviewUrl}
                 controls
                 className="aspect-video w-full bg-black"
               />
@@ -408,7 +842,7 @@ export function JobWorkspace({
                       : job.source_name}
                   </div>
                   <p className="text-xs text-slate-400 max-w-md mx-auto">
-                    Dry Run mode validates 64-bit streaming chunks and candidate scoring without loading or uploading video media. Use “Probe Local Video” above to preview an actual file via URL.createObjectURL.
+                    Dry Run mode validates 64-bit streaming chunks and candidate scoring without loading video media. Click “Load Local Video” above to preview, cut, reframe, caption, and export real video clips.
                   </p>
                 </div>
                 <div className="flex items-center justify-between text-xs text-slate-500 font-mono tabular-nums">
@@ -460,7 +894,7 @@ export function JobWorkspace({
                     <button
                       key={cand.id}
                       type="button"
-                      onClick={() => setSelectedCandidateId(cand.id)}
+                      onClick={() => handleSelectCandidate(cand)}
                       title={`${cand.narrative_primary_family} (${formatTimestamp(cand.start_sec)}) · Score ${cand.score}`}
                       style={{ left: `${Math.min(98, leftPct)}%`, width: `${widthPct}%` }}
                       className={`absolute top-1 bottom-1 rounded-xs transition-colors cursor-pointer ${
@@ -513,7 +947,7 @@ export function JobWorkspace({
                     <button
                       key={cand.id}
                       type="button"
-                      onClick={() => setSelectedCandidateId(cand.id)}
+                      onClick={() => handleSelectCandidate(cand)}
                       className={`w-full px-5 py-3 text-left flex items-center justify-between gap-4 transition-colors cursor-pointer ${
                         isActive ? 'bg-blue-500/12' : 'hover:bg-slate-800/30'
                       }`}

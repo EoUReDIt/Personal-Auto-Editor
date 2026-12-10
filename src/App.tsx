@@ -19,6 +19,7 @@ import {
   TEST_MODE_CAP_GB,
   formatBytes,
   getFeatureLimits,
+  isHostedCloudPreview,
 } from './config/featureLimits';
 import { DEFAULT_PRESETS, VIRTUAL_TEST_PROFILES } from './config/presets';
 import { runDryRunPipeline } from './engine/dryRunPipeline';
@@ -68,7 +69,7 @@ function loadInitialSettings(): CutBenchSettings {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('lab');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('workspace');
   const [settings, setSettings] = useState<CutBenchSettings>(loadInitialSettings);
   // Session-only custom provider API key — never persisted to localStorage or IndexedDB
   const [customApiKey, setCustomApiKey] = useState<string>('');
@@ -79,6 +80,11 @@ export default function App() {
   const [capabilities, setCapabilities] = useState<SystemCapabilities | null>(null);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
+  const [localMediaByJobId, setLocalMediaByJobId] = useState<
+    Record<string, { file: File; objectUrl: string }>
+  >({});
+  const [cloudBannerDismissed, setCloudBannerDismissed] = useState<boolean>(false);
+  const inHostedPreview = useMemo(() => isHostedCloudPreview(), []);
 
   const limits = useMemo(() => getFeatureLimits(settings.isTestMode), [settings.isTestMode]);
 
@@ -181,7 +187,7 @@ export default function App() {
     void recordClientRunLog({
       category: 'dry_run',
       level: record.status === 'completed' ? 'info' : 'warn',
-      mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_10gb',
+      mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_50gb',
       dry_run: settings.dryRunOnly,
       provider_mode: settings.providerMode,
       runOutcome: record.status === 'completed' ? 'completed' : 'blocked',
@@ -232,13 +238,13 @@ export default function App() {
     void recordClientRunLog({
       category: 'matrix_run',
       level: 'info',
-      mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_10gb',
+      mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_50gb',
       dry_run: settings.dryRunOnly,
       provider_mode: settings.providerMode,
       runOutcome: 'completed',
       tokensIn: 0,
       tokensOut: 0,
-      summary: `Executed 6-case boundary matrix (${results.filter((r) => r.status === 'completed').length}/6 passed under ${effectiveTestMode ? '1 GB Test Mode' : '10 GB Full Mode'}).`,
+      summary: `Executed 6-case boundary matrix (${results.filter((r) => r.status === 'completed').length}/6 passed under ${effectiveTestMode ? '1 GB Test Mode' : '50 GB Full Mode'}).`,
       details: {
         cases: results.map((r) => ({
           source: r.source_name,
@@ -277,6 +283,12 @@ export default function App() {
       hasCustomApiKey: Boolean(customApiKey.trim()),
     });
     await saveStoredJob(record);
+    if (probed.objectUrl) {
+      setLocalMediaByJobId((prev) => ({
+        ...prev,
+        [record.id]: { file, objectUrl: probed.objectUrl! },
+      }));
+    }
     setJobs((prev) => [record, ...prev.slice(0, 29)]);
     setActiveJobId(record.id);
     setActiveTab('workspace');
@@ -284,7 +296,7 @@ export default function App() {
     void recordClientRunLog({
       category: 'local_file_probe',
       level: 'info',
-      mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_10gb',
+      mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_50gb',
       dry_run: settings.dryRunOnly,
       provider_mode: settings.providerMode,
       runOutcome: 'completed',
@@ -303,6 +315,58 @@ export default function App() {
     return probed.objectUrl;
   }
 
+  async function handleReanalyzeActiveJob() {
+    if (!activeJob) return;
+    const attached = localMediaByJobId[activeJob.id];
+    const [wStr, hStr] = activeJob.source_resolution.split(' @ ')[0]?.split('x') ?? ['1920', '1080'];
+    const fpsStr = activeJob.source_resolution.split('@ ')[1]?.replace('fps', '') ?? '60';
+
+    const rerun = runDryRunPipeline({
+      profile: {
+        name: activeJob.source_name,
+        sizeBytes: activeJob.source_size_bytes,
+        durationSec: activeJob.source_duration_sec,
+        width: Number(wStr) || 1920,
+        height: Number(hStr) || 1080,
+        fps: Number(fpsStr) || 60,
+        codec: activeJob.source_codec,
+        hasWebcamOverlay: true,
+        isVirtual: activeJob.is_virtual_dry_run,
+        fileHandle: attached?.file,
+      },
+      preset: activePreset,
+      isTestMode: settings.isTestMode,
+      providerMode: settings.providerMode,
+      customBaseUrl: settings.customBaseUrl,
+      customModel: settings.customModel,
+      hasCustomApiKey: Boolean(customApiKey.trim()),
+    });
+
+    const updatedRecord: DryRunJobRecord = {
+      ...rerun,
+      id: activeJob.id,
+      created_at: activeJob.created_at,
+    };
+
+    await saveStoredJob(updatedRecord);
+    setJobs((prev) => prev.map((j) => (j.id === updatedRecord.id ? updatedRecord : j)));
+
+    void recordClientRunLog({
+      category: 'reanalyze_preset',
+      level: 'info',
+      mode: settings.isTestMode ? 'test_mode_1gb' : 'full_mode_50gb',
+      dry_run: settings.dryRunOnly,
+      provider_mode: settings.providerMode,
+      runOutcome: updatedRecord.status === 'completed' ? 'completed' : 'blocked',
+      summary: `Re-scored ${updatedRecord.source_name} with preset "${activePreset.display_name}".`,
+      details: {
+        job_id: updatedRecord.id,
+        preset_name: activePreset.name,
+        selected_candidates: updatedRecord.candidates.filter((c) => c.status === 'selected').length,
+      },
+    });
+  }
+
   async function handleUpdateJob(updated: DryRunJobRecord) {
     await saveStoredJob(updated);
     setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
@@ -310,6 +374,15 @@ export default function App() {
 
   async function handleDeleteJob(jobId: string) {
     await deleteStoredJob(jobId);
+    setLocalMediaByJobId((prev) => {
+      const existing = prev[jobId];
+      if (existing) {
+        URL.revokeObjectURL(existing.objectUrl);
+      }
+      const next = { ...prev };
+      delete next[jobId];
+      return next;
+    });
     setJobs((prev) => {
       const remaining = prev.filter((j) => j.id !== jobId);
       if (activeJobId === jobId) {
@@ -321,6 +394,10 @@ export default function App() {
 
   async function handleClearAllJobs() {
     await clearStoredJobs();
+    setLocalMediaByJobId((prev) => {
+      Object.values(prev).forEach((entry) => URL.revokeObjectURL(entry.objectUrl));
+      return {};
+    });
     setJobs([]);
     setActiveJobId(null);
     setMatrixResults([]);
@@ -334,14 +411,14 @@ export default function App() {
   }
 
   const navItems: Array<{ id: ActiveTab; label: string; icon: typeof FlaskConical }> = [
+    { id: 'workspace', label: 'Auto-Cut Workspace', icon: Film },
     { id: 'lab', label: 'Dry Run Lab', icon: FlaskConical },
-    { id: 'workspace', label: 'Job Workspace', icon: Film },
-    { id: 'presets', label: 'Presets', icon: SlidersHorizontal },
+    { id: 'presets', label: 'Presets & Weights', icon: SlidersHorizontal },
     { id: 'architecture', label: 'Limits & Architecture', icon: GitBranch },
   ];
 
   const activeBreadcrumb =
-    navItems.find((n) => n.id === activeTab)?.label ?? 'Dry Run Lab';
+    navItems.find((n) => n.id === activeTab)?.label ?? 'Auto-Cut Workspace';
 
   const providerSummary =
     settings.providerMode === 'custom_provider'
@@ -447,7 +524,7 @@ export default function App() {
                           ? `${job.peak_heap_mb} MB`
                           : job.status === 'blocked_test_mode'
                           ? 'Blocked 1 GB'
-                          : 'Over 10 GB'}
+                          : `Over ${FULL_MODE_CAP_GB} GB`}
                       </div>
                     </button>
                     <button
@@ -538,6 +615,24 @@ export default function App() {
           </div>
         </div>
 
+        {/* Hosted Cloud / Google Workspace Preview Warning for 50 GB Local Mode */}
+        {inHostedPreview && !cloudBannerDismissed && (
+          <div className="border-b border-amber-500/30 bg-amber-500/10 px-4 sm:px-6 py-2.5 flex items-center justify-between gap-4 text-xs text-amber-100">
+            <div>
+              <strong className="font-semibold text-amber-300">Hosted Workspace Preview:</strong>{' '}
+              Full Mode ({FULL_MODE_CAP_GB} GB) is built for your local PC installation—please do not load a {FULL_MODE_CAP_GB} GB video file in this cloud preview. Use Dry Run mode or small clips here, and run locally via PowerShell for large VODs.
+            </div>
+            <button
+              type="button"
+              onClick={() => setCloudBannerDismissed(true)}
+              aria-label="Dismiss hosted preview notice"
+              className="rounded p-1 text-amber-300/80 hover:bg-amber-500/20 hover:text-amber-100 shrink-0 cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Main Viewport Content */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
           {activeTab === 'lab' && (
@@ -561,10 +656,13 @@ export default function App() {
           {activeTab === 'workspace' && (
             <JobWorkspace
               job={activeJob}
+              sourceFile={activeJob ? localMediaByJobId[activeJob.id]?.file ?? null : null}
+              sourcePreviewUrl={activeJob ? localMediaByJobId[activeJob.id]?.objectUrl ?? null : null}
               settings={settings}
               activePreset={activePreset}
               customApiKey={customApiKey}
               onRunRealFileDryRun={handleRunRealFileDryRun}
+              onReanalyzeWithPreset={handleReanalyzeActiveJob}
               onDisableTestMode={() =>
                 setSettings((prev) => ({ ...prev, isTestMode: false }))
               }

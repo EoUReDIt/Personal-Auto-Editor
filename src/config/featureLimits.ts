@@ -19,15 +19,21 @@ export const BYTES_PER_GB = 1024 * 1024 * 1024;
 export const UINT32_MAX_BYTES = 4_294_967_295; // 4 GiB - 1
 
 export const TEST_MODE_CAP_GB = 1;
-export const FULL_MODE_CAP_GB = 10;
+export const FULL_MODE_CAP_GB = 50;
 
 export const TEST_MODE_MAX_BYTES = TEST_MODE_CAP_GB * BYTES_PER_GB;
 export const FULL_MODE_MAX_BYTES = FULL_MODE_CAP_GB * BYTES_PER_GB;
 
 export const STREAM_SLICE_BYTES = 4 * BYTES_PER_MB; // 4 MiB sliding BlobSource/File.slice window
-export const MAX_SAFE_PEAK_HEAP_MB = 128; // Constant browser heap target regardless of file size
+export const MAX_SAFE_PEAK_HEAP_MB = 128; // Constant browser heap target regardless of file size (even at 50 GB)
 export const MAX_WASM_MEMFS_OUTPUT_BYTES = 512 * BYTES_PER_MB; // 512 MiB safe output ceiling for WASM MEMFS clip
 export const MAX_STAGE2_PAYLOAD_BYTES = 15 * BYTES_PER_MB; // 15 MiB Stage 2 compact payload budget
+
+export function isHostedCloudPreview(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname;
+  return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1';
+}
 
 export function getFeatureLimits(testModeEnabled: boolean): CutBenchLimits {
   if (testModeEnabled) {

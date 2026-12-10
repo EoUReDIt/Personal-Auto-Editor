@@ -107,7 +107,7 @@ export function SettingsModal({
     {
       id: 'custom_provider',
       label: 'Custom Mode (Base URL + API Key)',
-      desc: 'Full Mode (10 GB) · Any OpenAI-compatible local or cloud endpoint.',
+      desc: 'Full Mode (50 GB) · Any OpenAI-compatible local or cloud endpoint.',
     },
     {
       id: 'server_gemini',
@@ -134,7 +134,7 @@ export function SettingsModal({
               Pipeline &amp; AI Provider Settings
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Configure 1 GB Test Mode vs. 10 GB Full Mode, Dry Run lock, and Custom Base URL / API Key.
+              Configure 1 GB Test Mode vs. 50 GB local Full Mode, Dry Run lock, and Custom Base URL / API Key.
             </p>
           </div>
           <button
@@ -148,14 +148,14 @@ export function SettingsModal({
         </div>
 
         <div className="divide-y divide-slate-800 px-6">
-          {/* 1. Test Mode (1 GB) vs Full Mode (10 GB) */}
+          {/* 1. Test Mode (1 GB) vs Full Mode (50 GB Local) */}
           <div className="py-5 flex items-start justify-between gap-4">
             <div className="space-y-1">
               <div className="text-sm font-medium text-slate-100">
                 Test Mode (1 GB Cap)
               </div>
               <p className="text-xs text-slate-400 max-w-md">
-                When enabled, caps video selection at 1 GB and limits analysis to 5 candidates. Disable to unlock 10 GB Full Mode, 25 candidates, Custom Mode, and batch export.
+                When enabled, caps video selection at 1 GB and limits analysis to 5 candidates. Disable to unlock 50 GB local Full Mode, 25 candidates, Custom Mode, and batch video export.
               </p>
             </div>
             <button
@@ -187,7 +187,7 @@ export function SettingsModal({
                 Dry Run Only (Zero Files &amp; Zero Token Usage)
               </div>
               <p className="text-xs text-slate-400 max-w-md">
-                Enforces zero outbound AI requests and zero token usage while verifying the exact 1 GB and 10 GB streaming logic. Turn off only when ready to invoke your configured AI provider.
+                Enforces zero outbound AI requests and zero token usage while verifying the exact 1 GB and 50 GB streaming logic. Turn off only when ready to invoke your configured AI provider.
               </p>
             </div>
             <button
@@ -249,7 +249,7 @@ export function SettingsModal({
                     <div className="flex items-start gap-2 text-xs text-amber-200">
                       <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
                       <span>
-                        Custom Base URL &amp; API Key mode is gated while 1 GB Test Mode is enabled. Disable Test Mode to unlock 10 GB Full Mode and configure your custom endpoint.
+                        Custom Base URL &amp; API Key mode is gated while 1 GB Test Mode is enabled. Disable Test Mode to unlock 50 GB local Full Mode and configure your custom endpoint.
                       </span>
                     </div>
                     <button

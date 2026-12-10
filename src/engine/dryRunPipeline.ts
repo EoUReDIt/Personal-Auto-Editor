@@ -194,7 +194,7 @@ export function runDryRunPipeline(options: DryRunInputOptions): DryRunJobRecord 
       narrative_primary_family: 'None',
       narrative_fallback_reason: gate.canUnlockByDisablingTestMode
         ? 'test_mode_1gb_cap_exceeded'
-        : 'full_mode_10gb_cap_exceeded',
+        : 'full_mode_50gb_cap_exceeded',
       tokens_in: 0,
       tokens_out: 0,
       network_payload_bytes: 0,
@@ -311,12 +311,25 @@ export function runDryRunPipeline(options: DryRunInputOptions): DryRunJobRecord 
   const allRaw: ClipCandidate[] = [];
   let maxSingleClipBytes = 0;
 
+  const rules = preset.cutting_rules ?? {
+    pacing_profile: 'balanced',
+    afk_silence_removal: true,
+    silence_threshold_db: -38,
+    min_afk_gap_sec: 8,
+    preserve_dramatic_pauses: false,
+    clip_min_sec: 20,
+    clip_max_sec: 55,
+    recommended_framing_template: 'opus_30_70_split',
+  };
+
   for (let i = 0; i < rawCandidateTarget; i++) {
     const ratio = (i + 0.5) / rawCandidateTarget;
-    const startSec = Math.max(5, Math.floor(descriptor.durationSec * ratio));
-    const clipLen = 22 + Math.floor(seededUnit(descriptor.name, i + 101) * 38); // 22s..60s clip
+    const startSec = Math.max(2, Math.floor(descriptor.durationSec * ratio));
+    const minLen = Math.max(8, rules.clip_min_sec);
+    const maxLen = Math.max(minLen + 4, rules.clip_max_sec);
+    const clipLen = minLen + Math.floor(seededUnit(descriptor.name, i + 101) * (maxLen - minLen));
     const endSec = Math.min(descriptor.durationSec, startSec + clipLen);
-    const actualLen = Math.max(10, endSec - startSec);
+    const actualLen = Math.max(8, endSec - startSec);
 
     const loudnessScore = 0.55 + seededUnit(descriptor.name, i + 201) * 0.45;
     const speechScore = 0.45 + seededUnit(descriptor.name, i + 301) * 0.55;
@@ -324,8 +337,17 @@ export function runDryRunPipeline(options: DryRunInputOptions): DryRunJobRecord 
       ? 0.4 + seededUnit(descriptor.name, i + 401) * 0.6
       : 0.25;
 
+    // Penalize low-activity / AFK segments when aggressive AFK silence removal is active (unless Story RPG protects pauses)
+    const simulatedPeakDb = Number((-12 + loudnessScore * 10.5).toFixed(1));
+    const isLikelyAfkStretch =
+      rules.afk_silence_removal &&
+      !rules.preserve_dramatic_pauses &&
+      simulatedPeakDb < rules.silence_threshold_db + 26 &&
+      speechScore < 0.55;
+    const afkPenalty = isLikelyAfkStretch ? 0.72 : 1.0;
+
     const hook = Number(
-      Math.min(1, (0.55 + seededUnit(descriptor.name, i + 501) * 0.45) * preset.scoring_weights.hook_strength).toFixed(2)
+      Math.min(1, (0.55 + seededUnit(descriptor.name, i + 501) * 0.45) * preset.scoring_weights.hook_strength * afkPenalty).toFixed(2)
     );
     const payoff = Number(
       Math.min(1, (0.5 + seededUnit(descriptor.name, i + 601) * 0.5) * preset.scoring_weights.payoff_strength).toFixed(2)
@@ -452,7 +474,7 @@ export function runDryRunPipeline(options: DryRunInputOptions): DryRunJobRecord 
     measuredValue: `Max clip ${formatBytes(maxSingleClipBytes)}`,
     threshold: `<= ${formatBytes(limits.maxWasmMemfsOutputBytes)} WASM MEMFS`,
     detail: clipMemfsSafe
-      ? '10 GB source stays lazily mounted via WORKERFS; every trimmed clip fits cleanly under the 512 MB WASM MEMFS output cap.'
+      ? 'Up to 50 GB local source stays lazily mounted via WORKERFS; every trimmed clip fits cleanly under the 512 MB WASM MEMFS output cap.'
       : 'High-bitrate clip exceeds 512 MB WASM MEMFS ceiling; pipeline automatically routes export to WebCodecs chunked muxer or Localhost AMD h264_amf.',
   });
 

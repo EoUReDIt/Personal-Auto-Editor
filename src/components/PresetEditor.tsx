@@ -163,6 +163,180 @@ export function PresetEditor({
               </div>
             ))}
           </div>
+
+          {/* Cutting, Pacing & AFK Removal Rules */}
+          <div className="space-y-4 border-t border-slate-800 pt-5">
+            <h3 className="text-xs font-semibold text-slate-300">
+              Cutting, Pacing &amp; AFK Removal Rules
+            </h3>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="block text-xs text-slate-400">Pacing Profile</label>
+                <select
+                  value={draft.cutting_rules.pacing_profile}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      cutting_rules: {
+                        ...draft.cutting_rules,
+                        pacing_profile: e.target.value as PresetConfig['cutting_rules']['pacing_profile'],
+                      },
+                    })
+                  }
+                  className="w-full rounded-md border border-slate-700 bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
+                >
+                  <option value="fast_paced">Fast-Paced Action / FPS (Tight Cuts)</option>
+                  <option value="story_rpg">Story RPG / Cutscenes (Narrative Arcs)</option>
+                  <option value="afk_cleanup">AFK &amp; Dead-Air Stripper</option>
+                  <option value="balanced">Balanced / General</option>
+                  <option value="talking_head">Podcast / Tutorial / Talking Head</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs text-slate-400">Recommended Framing Template</label>
+                <select
+                  value={draft.cutting_rules.recommended_framing_template}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      cutting_rules: {
+                        ...draft.cutting_rules,
+                        recommended_framing_template: e.target.value as PresetConfig['cutting_rules']['recommended_framing_template'],
+                      },
+                    })
+                  }
+                  className="w-full rounded-md border border-slate-700 bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
+                >
+                  <option value="opus_30_70_split">30/70 Facecam + Gameplay Split</option>
+                  <option value="reaction_42_58_split">42/58 Reaction-First Split</option>
+                  <option value="hud_3tier_stack">3-Tier HUD Stack (Cam + Action + HUD)</option>
+                  <option value="action_center_crop">Fast-Paced Crosshair Center Crop</option>
+                  <option value="story_cinematic_blur">Story Cinematic Blur-Fit (Keep Subtitles)</option>
+                  <option value="clean_matte_fit">Exact Full-Frame Matte Fit</option>
+                  <option value="tutorial_screen_pip">Tutorial / Presenter Split</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-5 text-xs text-slate-300">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.cutting_rules.afk_silence_removal}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      cutting_rules: {
+                        ...draft.cutting_rules,
+                        afk_silence_removal: e.target.checked,
+                      },
+                    })
+                  }
+                  className="accent-blue-500"
+                />
+                <span>Remove AFK / Dead-Air Silence</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.cutting_rules.preserve_dramatic_pauses}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      cutting_rules: {
+                        ...draft.cutting_rules,
+                        preserve_dramatic_pauses: e.target.checked,
+                      },
+                    })
+                  }
+                  className="accent-blue-500"
+                />
+                <span>Protect Dramatic / Cutscene Pauses</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
+              <div className="space-y-1">
+                <label className="block text-[11px] text-slate-400">Silence Threshold (dB)</label>
+                <input
+                  type="number"
+                  min={-60}
+                  max={-15}
+                  value={draft.cutting_rules.silence_threshold_db}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      cutting_rules: {
+                        ...draft.cutting_rules,
+                        silence_threshold_db: Number(e.target.value) || -38,
+                      },
+                    })
+                  }
+                  className="w-full rounded border border-slate-700 bg-[#0B0F17] px-2 py-1.5 font-mono text-slate-100"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] text-slate-400">Min AFK Gap (s)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={60}
+                  value={draft.cutting_rules.min_afk_gap_sec}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      cutting_rules: {
+                        ...draft.cutting_rules,
+                        min_afk_gap_sec: Math.max(1, Number(e.target.value) || 5),
+                      },
+                    })
+                  }
+                  className="w-full rounded border border-slate-700 bg-[#0B0F17] px-2 py-1.5 font-mono text-slate-100"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] text-slate-400">Min Clip (s)</label>
+                <input
+                  type="number"
+                  min={6}
+                  max={120}
+                  value={draft.cutting_rules.clip_min_sec}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      cutting_rules: {
+                        ...draft.cutting_rules,
+                        clip_min_sec: Math.max(6, Number(e.target.value) || 15),
+                      },
+                    })
+                  }
+                  className="w-full rounded border border-slate-700 bg-[#0B0F17] px-2 py-1.5 font-mono text-slate-100"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] text-slate-400">Max Clip (s)</label>
+                <input
+                  type="number"
+                  min={10}
+                  max={180}
+                  value={draft.cutting_rules.clip_max_sec}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      cutting_rules: {
+                        ...draft.cutting_rules,
+                        clip_max_sec: Math.max(10, Number(e.target.value) || 55),
+                      },
+                    })
+                  }
+                  className="w-full rounded border border-slate-700 bg-[#0B0F17] px-2 py-1.5 font-mono text-slate-100"
+                />
+              </div>
+            </div>
+          </div>
         </section>
 
         {/* Keywords, Templates & AI Style */}

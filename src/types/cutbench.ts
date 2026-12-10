@@ -20,12 +20,42 @@ export interface SignalWeights {
   face_reaction: number;
 }
 
+export type PacingProfile =
+  | 'balanced'
+  | 'fast_paced'
+  | 'story_rpg'
+  | 'afk_cleanup'
+  | 'talking_head';
+
+export type FramingTemplateId =
+  | 'opus_30_70_split'
+  | 'reaction_42_58_split'
+  | 'hud_3tier_stack'
+  | 'action_center_crop'
+  | 'story_cinematic_blur'
+  | 'clean_matte_fit'
+  | 'tutorial_screen_pip';
+
+export type FacecamCorner = 'top_right' | 'top_left' | 'bottom_right' | 'bottom_left';
+
+export interface CuttingRules {
+  pacing_profile: PacingProfile;
+  afk_silence_removal: boolean;
+  silence_threshold_db: number;
+  min_afk_gap_sec: number;
+  preserve_dramatic_pauses: boolean;
+  clip_min_sec: number;
+  clip_max_sec: number;
+  recommended_framing_template: FramingTemplateId;
+}
+
 export interface PresetConfig {
   name: string;
   display_name: string;
   description: string;
   scoring_weights: ScoringWeights;
   signal_weights: SignalWeights;
+  cutting_rules: CuttingRules;
   keyword_lists: {
     high_value: string[];
     medium_value: string[];
@@ -80,6 +110,8 @@ export interface ClipCandidate {
   estimated_clip_bytes: number;
   export_strategy: 'workerfs_stream_copy' | 'webcodecs_chunked' | 'localhost_amf_native';
   status: 'selected' | 'capped_by_test_mode' | 'reviewed';
+  crop_position?: 'top' | 'center' | 'bottom';
+  horizontal_position?: 'left' | 'center' | 'right';
 }
 
 export interface ClipContent {
@@ -148,6 +180,14 @@ export interface DryRunJobRecord {
   transcript_segments: TranscriptSegment[];
   candidates: ClipCandidate[];
   clip_content: ClipContent[];
+  session_state?: {
+    activeSeedId?: 'balanced' | 'high_energy' | 'alternate_takes' | 'hook_first';
+    targetDurationSec?: number;
+    exportOptions?: Record<string, unknown>;
+    audioExcitementPeaks?: Array<{ sec: number; rmsDb: number; relativeSpikeDb: number }>;
+    lastSnapSummary?: string;
+    updatedAt?: string;
+  };
 }
 
 export interface CutBenchSettings {

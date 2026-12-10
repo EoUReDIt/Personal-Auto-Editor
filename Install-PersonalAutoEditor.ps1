@@ -523,7 +523,7 @@ function Start-LocalServerFromFolder {
     $envFile = Join-Path $ScriptRoot ".env"
     if (-not (Test-Path $envFile)) {
         Write-Host ""
-        $fullModeChoice = Read-Host "  Start with 10 GB Full Mode unlocked by default? [Y/n] (Default: Y)"
+        $fullModeChoice = Read-Host "  Start with 50 GB local Full Mode unlocked by default? [Y/n] (Default: Y)"
         $defaultTestMode = if ($fullModeChoice -match '^[Nn]') { "true" } else { "false" }
         @(
             "PORT=3000"
@@ -691,7 +691,7 @@ function Install-Application {
         # Create default .env if missing (preserve existing user .env on updates)
         $envFile = Join-Path $InstallDir ".env"
         if (-not (Test-Path $envFile)) {
-            $fullModeChoice = Read-Host "  Start with 10 GB Full Mode unlocked by default? [Y/n] (Default: Y)"
+            $fullModeChoice = Read-Host "  Start with 50 GB local Full Mode unlocked by default? [Y/n] (Default: Y)"
             $defaultTestMode = if ($fullModeChoice -match '^[Nn]') { "true" } else { "false" }
             @(
                 "PORT=3000"
@@ -1040,8 +1040,8 @@ function Show-HelpAndInstructions {
             "- Choose [1] to start the local web server directly from this folder on http://localhost:3000.",
             "- Choose [2] to install/update into C:\Program Files\Personal Auto Editor with shortcuts.",
             "- Choose [4] to verify Node.js 18+, npm, and required packages in node_modules.",
-            "- Use Dry Run Lab to verify 1 GB Test Mode and 10 GB Full Mode with 0 tokens.",
-            "- Open Settings to unlock Full Mode (10 GB), set Custom Base URL + API Key, or download run-log.json.",
+            "- Use Dry Run Lab to verify 1 GB Test Mode and 50 GB local Full Mode with 0 tokens.",
+            "- Open Settings to unlock Full Mode (50 GB local), set Custom Base URL + API Key, or download run-log.json.",
             "- Choose [5] anytime to cleanly uninstall from Program Files."
         )
     }
