@@ -1,44 +1,47 @@
 <#
 .SYNOPSIS
-    Personal Auto Editor - Windows Local Installer, Uninstaller, and Usage Guide.
+    Personal Auto Editor - Windows Local Runner, Installer, Uninstaller, and Usage Guide.
 
 .DESCRIPTION
-    Self-elevating Administrator installer for Windows that avoids GitHub Actions costs.
-    Supports installing a pre-built binary (.exe) if found locally OR building/installing
-    the Node.js + React web app directly on the machine, creating Start Menu & Desktop
-    shortcuts, registering Add/Remove Programs entries, uninstalling cleanly, and
-    rendering README.md usage instructions on screen.
+    Self-elevating Windows PowerShell utility for Personal Auto Editor (no GitHub Actions required).
+    Lets you:
+      [1] Start the local web server directly from the current project folder
+      [2] Install or update the app into C:\Program Files\Personal Auto Editor (with shortcuts & Windows Uninstall entry)
+      [3] Launch the installed app from Program Files
+      [4] Check what is already installed (Node.js 18+, npm, winget, FFmpeg, GPUs, node_modules packages, dist build)
+      [5] Uninstall cleanly from Program Files
+      [6] View paginated Help & Usage Instructions pulled from README.md
 
 .PARAMETER Action
-    Optional non-interactive action: Menu (default), Install, Uninstall, Launch, Help, Check.
-
-.PARAMETER BinaryPath
-    Optional explicit path to a pre-built Personal Auto Editor .exe binary.
+    Optional non-interactive action: Menu (default), RunLocal, Install, Launch, Check, Uninstall, Help.
 
 .PARAMETER InstallDir
     Target installation directory. Defaults to "C:\Program Files\Personal Auto Editor".
+
+.PARAMETER BinaryPath
+    Optional explicit path to a pre-built standalone .exe if you ever compile one separately.
 #>
 
 [CmdletBinding()]
 param(
-    [ValidateSet("Menu", "Install", "Uninstall", "Launch", "Help", "Check")]
+    [ValidateSet("Menu", "RunLocal", "Install", "Launch", "Check", "Uninstall", "Help")]
     [string]$Action = "Menu",
 
-    [string]$BinaryPath = "",
+    [string]$InstallDir = "$env:ProgramFiles\Personal Auto Editor",
 
-    [string]$InstallDir = "$env:ProgramFiles\Personal Auto Editor"
+    [string]$BinaryPath = ""
 )
 
 $ErrorActionPreference = "Stop"
 
 # --- Application Constants ---
-$AppName        = "Personal Auto Editor"
-$AppVersion     = "1.0.0"
-$AppPublisher   = "Personal Auto Editor"
-$RegKeyPath     = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PersonalAutoEditor"
-$StartMenuDir   = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\$AppName"
-$DesktopDir     = [Environment]::GetFolderPath("CommonDesktopDirectory")
-$ScriptRoot     = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+$AppName      = "Personal Auto Editor"
+$AppVersion   = "1.0.0"
+$AppPublisher = "Personal Auto Editor"
+$RegKeyPath   = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PersonalAutoEditor"
+$StartMenuDir = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\$AppName"
+$DesktopDir   = [Environment]::GetFolderPath("CommonDesktopDirectory")
+$ScriptRoot   = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 
 # --- Self-Elevation to Administrator ---
 function Test-IsAdmin {
@@ -49,8 +52,8 @@ function Test-IsAdmin {
 
 if (-not (Test-IsAdmin)) {
     Write-Host ""
-    Write-Host "Administrator privileges are required to install or uninstall $AppName." -ForegroundColor Yellow
-    Write-Host "Requesting elevation via Windows UAC..." -ForegroundColor Cyan
+    Write-Host "Administrator privileges are requested so Install/Uninstall options work seamlessly." -ForegroundColor Yellow
+    Write-Host "Launching elevated PowerShell via Windows UAC..." -ForegroundColor Cyan
 
     $argList = @(
         "-NoProfile",
@@ -72,29 +75,24 @@ if (-not (Test-IsAdmin)) {
     exit
 }
 
-# --- UI Helpers ---
-function Write-Banner {
-    Clear-Host
-    $installed = Test-Path $InstallDir
-    $statusText = if ($installed) { "Installed ($InstallDir)" } else { "Not Installed" }
-    $statusColor = if ($installed) { "Green" } else { "DarkYellow" }
-
-    Write-Host "======================================================================" -ForegroundColor DarkCyan
-    Write-Host "  $AppName  |  Windows Setup & Utility (v$AppVersion)" -ForegroundColor White
-    Write-Host "======================================================================" -ForegroundColor DarkCyan
-    Write-Host -NoNewline "  Status : " -ForegroundColor Gray
-    Write-Host $statusText -ForegroundColor $statusColor
-    Write-Host -NoNewline "  Source : " -ForegroundColor Gray
-    Write-Host $ScriptRoot -ForegroundColor DarkGray
-    Write-Host -NoNewline "  Rights : " -ForegroundColor Gray
-    Write-Host "Administrator" -ForegroundColor Green
-    Write-Host "----------------------------------------------------------------------" -ForegroundColor DarkGray
-    Write-Host ""
+# --- Core Helpers ---
+function Refresh-SessionPath {
+    $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    $userPath    = [Environment]::GetEnvironmentVariable("Path", "User")
+    $env:Path    = "$machinePath;$userPath"
 }
 
-function Pause-Menu {
-    Write-Host ""
-    Read-Host "Press Enter to return to the menu" | Out-Null
+function Get-ConfiguredPort {
+    param([string]$Folder)
+    $envFile = Join-Path $Folder ".env"
+    if (Test-Path $envFile) {
+        foreach ($line in (Get-Content -Path $envFile -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+            if ($line -match '^\s*PORT\s*=\s*(\d+)\s*$') {
+                return [int]$Matches[1]
+            }
+        }
+    }
+    return 3000
 }
 
 function Write-RunLogEntry {
@@ -174,60 +172,8 @@ function Write-RunLogEntry {
         $json = $doc | ConvertTo-Json -Depth 8
         Set-Content -Path $logFile -Value $json -Encoding UTF8
     } catch {
-        # Never block installer UX on log write failure
+        # Never block user workflow on log write errors
     }
-}
-
-function New-AppShortcut {
-    param(
-        [string]$ShortcutPath,
-        [string]$TargetPath,
-        [string]$Arguments = "",
-        [string]$WorkingDirectory,
-        [string]$Description
-    )
-    $parent = Split-Path -Parent $ShortcutPath
-    if (-not (Test-Path $parent)) {
-        New-Item -ItemType Directory -Path $parent -Force | Out-Null
-    }
-    $shell = New-Object -ComObject WScript.Shell
-    $shortcut = $shell.CreateShortcut($ShortcutPath)
-    $shortcut.TargetPath = $TargetPath
-    if ($Arguments) { $shortcut.Arguments = $Arguments }
-    $shortcut.WorkingDirectory = $WorkingDirectory
-    $shortcut.Description = $Description
-    $shortcut.Save()
-}
-
-function Find-LocalBinary {
-    param([string]$ExplicitPath)
-
-    if ($ExplicitPath -and (Test-Path $ExplicitPath)) {
-        return (Resolve-Path $ExplicitPath).Path
-    }
-
-    $candidates = @(
-        (Join-Path $ScriptRoot "PersonalAutoEditor.exe"),
-        (Join-Path $ScriptRoot "Personal Auto Editor.exe"),
-        (Join-Path $ScriptRoot "dist\PersonalAutoEditor.exe"),
-        (Join-Path $ScriptRoot "dist\Personal Auto Editor.exe"),
-        (Join-Path $ScriptRoot "bin\PersonalAutoEditor.exe"),
-        (Join-Path $ScriptRoot "src-tauri\target\release\PersonalAutoEditor.exe"),
-        (Join-Path $ScriptRoot "src-tauri\target\release\CutBench.exe")
-    )
-
-    foreach ($candidate in $candidates) {
-        if (Test-Path $candidate) {
-            return (Resolve-Path $candidate).Path
-        }
-    }
-    return $null
-}
-
-function Refresh-SessionPath {
-    $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-    $userPath    = [Environment]::GetEnvironmentVariable("Path", "User")
-    $env:Path    = "$machinePath;$userPath"
 }
 
 function Get-NodeToolchainStatus {
@@ -251,15 +197,15 @@ function Get-NodeToolchainStatus {
     }
 
     return [PSCustomObject]@{
-        NodeFound      = [bool]$nodeCmd
-        NodeSource     = if ($nodeCmd) { $nodeCmd.Source } else { "" }
-        NodeVersion    = $nodeVerRaw
-        NodeMajor      = $nodeMajor
-        NodeMeetsMin   = ($nodeMajor -ge $minNodeMajor)
-        MinNodeMajor   = $minNodeMajor
-        NpmFound       = [bool]$npmCmd
-        NpmVersion     = $npmVerRaw
-        WingetFound    = [bool]$wingetCmd
+        NodeFound    = [bool]$nodeCmd
+        NodeSource   = if ($nodeCmd) { $nodeCmd.Source } else { "" }
+        NodeVersion  = $nodeVerRaw
+        NodeMajor    = $nodeMajor
+        NodeMeetsMin = ($nodeMajor -ge $minNodeMajor)
+        MinNodeMajor = $minNodeMajor
+        NpmFound     = [bool]$npmCmd
+        NpmVersion   = $npmVerRaw
+        WingetFound  = [bool]$wingetCmd
     }
 }
 
@@ -277,7 +223,31 @@ function Install-NodeViaWinget {
         Write-Host "  [OK] Node.js $($check.NodeVersion) and npm v$($check.NpmVersion) are now ready." -ForegroundColor Green
         return $true
     }
-    Write-Host "  Node.js was installed, but PATH may need a fresh PowerShell window to take effect." -ForegroundColor Yellow
+    Write-Host "  Node.js was installed, but PATH may require opening a fresh PowerShell window." -ForegroundColor Yellow
+    return $false
+}
+
+function Ensure-NodeToolchain {
+    $toolchain = Get-NodeToolchainStatus
+    if ($toolchain.NodeFound -and $toolchain.NodeMeetsMin -and $toolchain.NpmFound) {
+        return $true
+    }
+
+    Write-Host ""
+    if (-not $toolchain.NodeFound) {
+        Write-Host "  Node.js v$($toolchain.MinNodeMajor)+ and npm are required to run or build locally." -ForegroundColor Red
+    } else {
+        Write-Host "  Detected Node.js $($toolchain.NodeVersion), but v$($toolchain.MinNodeMajor)+ is required." -ForegroundColor Red
+    }
+
+    if ($toolchain.WingetFound) {
+        $autoNode = Read-Host "  Install Node.js LTS automatically using winget now? [Y/n]"
+        if (-not ($autoNode -match '^[Nn]')) {
+            return (Install-NodeViaWinget)
+        }
+    }
+
+    Write-Host "  Please install Node.js LTS from https://nodejs.org and re-run this script." -ForegroundColor Yellow
     return $false
 }
 
@@ -285,12 +255,14 @@ function Test-LocalNpmPackages {
     param([string]$ProjectDir)
 
     $pkgJsonPath = Join-Path $ProjectDir "package.json"
+    $serverTs    = Join-Path $ProjectDir "server.ts"
     $nodeModsDir = Join-Path $ProjectDir "node_modules"
     $distIndex   = Join-Path $ProjectDir "dist\index.html"
 
     $result = [PSCustomObject]@{
         ProjectDir        = $ProjectDir
         HasPackageJson    = (Test-Path $pkgJsonPath)
+        HasServerTs       = (Test-Path $serverTs)
         HasNodeModules    = (Test-Path $nodeModsDir)
         HasDistBuild      = (Test-Path $distIndex)
         TotalRequired     = 0
@@ -339,7 +311,6 @@ function Test-LocalNpmPackages {
         }
     }
 
-    # Verify critical build/runtime CLI shims in node_modules/.bin
     $missingBins = @()
     foreach ($binName in @("vite.cmd", "tsx.cmd")) {
         $binPath = Join-Path $nodeModsDir ".bin\$binName"
@@ -356,120 +327,238 @@ function Test-LocalNpmPackages {
     return $result
 }
 
-function Copy-NodeModulesFast {
+function Copy-DirectoryMirror {
     param(
-        [string]$SourceNodeModules,
-        [string]$DestNodeModules
+        [string]$SourceDir,
+        [string]$DestDir
     )
-    if (-not (Test-Path $DestNodeModules)) {
-        New-Item -ItemType Directory -Path $DestNodeModules -Force | Out-Null
+    if (-not (Test-Path $DestDir)) {
+        New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
     }
-    # Robocopy exit codes 0-7 indicate success/partial copy without fatal errors
-    & robocopy $SourceNodeModules $DestNodeModules /E /MT:8 /NFL /NDL /NJH /NJS /NP /R:2 /W:1 | Out-Null
+    # /MIR ensures clean sync with zero nested src\src duplication on updates.
+    # Robocopy exit codes 0..7 represent successful operations.
+    & robocopy $SourceDir $DestDir /MIR /MT:8 /NFL /NDL /NJH /NJS /NP /R:2 /W:1 | Out-Null
     return ($LASTEXITCODE -le 7)
 }
 
-function Test-Prerequisites {
-    Write-Banner
-    Write-Host "  Checking System Prerequisites & Local Build Packages" -ForegroundColor Cyan
-    Write-Host ""
-
-    $toolchain = Get-NodeToolchainStatus
-    if ($toolchain.NodeFound -and $toolchain.NodeMeetsMin) {
-        Write-Host "  [OK]   Node.js detected : $($toolchain.NodeVersion) ($($toolchain.NodeSource))" -ForegroundColor Green
-    } elseif ($toolchain.NodeFound) {
-        Write-Host "  [WARN] Node.js too old  : $($toolchain.NodeVersion) (need v$($toolchain.MinNodeMajor)+ to build locally)" -ForegroundColor Yellow
-    } else {
-        Write-Host "  [MISS] Node.js not found on PATH (need v$($toolchain.MinNodeMajor)+; install via winget or https://nodejs.org)" -ForegroundColor Yellow
+function New-AppShortcut {
+    param(
+        [string]$ShortcutPath,
+        [string]$TargetPath,
+        [string]$Arguments = "",
+        [string]$WorkingDirectory,
+        [string]$Description
+    )
+    $parent = Split-Path -Parent $ShortcutPath
+    if (-not (Test-Path $parent)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
     }
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($ShortcutPath)
+    $shortcut.TargetPath = $TargetPath
+    if ($Arguments) { $shortcut.Arguments = $Arguments }
+    $shortcut.WorkingDirectory = $WorkingDirectory
+    $shortcut.Description = $Description
+    $shortcut.Save()
+}
 
-    if ($toolchain.NpmFound) {
-        Write-Host "  [OK]   npm detected     : v$($toolchain.NpmVersion)" -ForegroundColor Green
-    } else {
-        Write-Host "  [MISS] npm not found on PATH" -ForegroundColor Yellow
-    }
+function New-LocalLauncherCmd {
+    param(
+        [string]$TargetFolder,
+        [string]$DefaultNodeEnv = "production"
+    )
+    $launcherPath = Join-Path $TargetFolder "Launch-PersonalAutoEditor.cmd"
+    $launcherContent = @"
+@echo off
+setlocal EnableDelayedExpansion
+cd /d "$TargetFolder"
+set PORT=3000
+if exist ".env" (
+  for /f "usebackq tokens=1,2 delims==" %%A in (".env") do (
+    if /i "%%A"=="PORT" set PORT=%%B
+  )
+)
+title Personal Auto Editor (http://localhost:!PORT!)
+echo Starting Personal Auto Editor on http://localhost:!PORT! ...
+echo Run log file: "$TargetFolder\run-log.json"
+start "" /b cmd /c "timeout /t 2 /nobreak >nul & start http://localhost:!PORT!"
+set NODE_ENV=$DefaultNodeEnv
+if exist ".\node_modules\.bin\tsx.cmd" (
+  call ".\node_modules\.bin\tsx.cmd" server.ts
+) else (
+  call npx tsx server.ts
+)
+echo.
+echo Server stopped.
+pause
+"@
+    Set-Content -Path $launcherPath -Value $launcherContent -Encoding ASCII
+    return $launcherPath
+}
 
-    if ($toolchain.WingetFound) {
-        Write-Host "  [OK]   winget available : Can auto-install Node.js LTS if missing" -ForegroundColor Green
-    } else {
-        Write-Host "  [OPT]  winget not found : Manual Node.js install required if missing" -ForegroundColor DarkGray
-    }
-
-    $ffmpegCmd = Get-Command ffmpeg -ErrorAction SilentlyContinue
-    if ($ffmpegCmd) {
-        Write-Host "  [OK]   FFmpeg detected  : $($ffmpegCmd.Source)" -ForegroundColor Green
-    } else {
-        Write-Host "  [OPT]  FFmpeg not found on PATH (optional; required only for native AMD AMF export)" -ForegroundColor DarkGray
-    }
-
-    $localBin = Find-LocalBinary -ExplicitPath $BinaryPath
-    if ($localBin) {
-        Write-Host "  [OK]   Local binary     : $localBin" -ForegroundColor Green
-    } else {
-        Write-Host "  [INFO] No standalone .exe binary found; installer can build the local Node/React package directly." -ForegroundColor Cyan
-    }
-
-    Write-Host ""
-    Write-Host "  Local npm Package Check (package.json vs node_modules):" -ForegroundColor Cyan
-    $srcAudit = Test-LocalNpmPackages -ProjectDir $ScriptRoot
-    if ($srcAudit.HasPackageJson) {
-        if ($srcAudit.AllPresent) {
-            Write-Host "  [OK]   Source folder    : $($srcAudit.InstalledPackages.Count)/$($srcAudit.TotalRequired) packages present (can reuse without re-downloading)" -ForegroundColor Green
-        } elseif ($srcAudit.HasNodeModules) {
-            Write-Host "  [WARN] Source folder    : $($srcAudit.InstalledPackages.Count)/$($srcAudit.TotalRequired) packages present" -ForegroundColor Yellow
-            if ($srcAudit.MissingPackages.Count -gt 0) {
-                $preview = ($srcAudit.MissingPackages | Select-Object -First 8) -join ", "
-                Write-Host "         Missing packages : $preview" -ForegroundColor Yellow
-            }
-            if ($srcAudit.MissingBinaries.Count -gt 0) {
-                Write-Host "         Missing CLI bins : $($srcAudit.MissingBinaries -join ', ')" -ForegroundColor Yellow
-            }
-        } else {
-            Write-Host "  [MISS] Source folder    : node_modules not found ($($srcAudit.TotalRequired) packages will be installed on first build)" -ForegroundColor Yellow
-        }
-        $distLabel = if ($srcAudit.HasDistBuild) { "Found (dist\index.html)" } else { "Not built yet" }
-        Write-Host "  [INFO] Source dist/     : $distLabel" -ForegroundColor Gray
-    } else {
-        Write-Host "  [INFO] Source folder    : No package.json in $ScriptRoot" -ForegroundColor DarkGray
-    }
-
-    $instAudit = $null
-    if (Test-Path (Join-Path $InstallDir "package.json")) {
-        $instAudit = Test-LocalNpmPackages -ProjectDir $InstallDir
-        if ($instAudit.AllPresent) {
-            Write-Host "  [OK]   Install folder   : $($instAudit.InstalledPackages.Count)/$($instAudit.TotalRequired) packages installed in $InstallDir" -ForegroundColor Green
-        } else {
-            Write-Host "  [WARN] Install folder   : $($instAudit.InstalledPackages.Count)/$($instAudit.TotalRequired) packages installed ($($instAudit.MissingPackages.Count) missing)" -ForegroundColor Yellow
-        }
-    }
-
-    Write-Host ""
+function Stop-RunningAppServers {
+    param([string]$TargetFolder)
+    Get-Process -Name "PersonalAutoEditor" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     try {
-        $gpus = Get-CimInstance Win32_VideoController -ErrorAction Stop | Select-Object -ExpandProperty Name
-        foreach ($gpu in $gpus) {
-            Write-Host "  [GPU]  Detected         : $gpu" -ForegroundColor Gray
+        $nodeProcs = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue
+        foreach ($proc in $nodeProcs) {
+            if ($proc.CommandLine -and ($proc.CommandLine -like "*$TargetFolder*" -or $proc.CommandLine -like "*server.ts*")) {
+                Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+            }
         }
     } catch {
-        Write-Host "  [GPU]  Unable to query GPU adapter." -ForegroundColor DarkGray
-    }
-
-    Write-RunLogEntry -Category "installer_prereq_check" -Summary "Checked Windows prerequisites and local npm packages." -Details @{
-        node_installed           = $toolchain.NodeFound
-        node_version             = $toolchain.NodeVersion
-        node_meets_min           = $toolchain.NodeMeetsMin
-        npm_installed            = $toolchain.NpmFound
-        npm_version              = $toolchain.NpmVersion
-        winget_available         = $toolchain.WingetFound
-        ffmpeg_installed         = [bool]$ffmpegCmd
-        binary_found             = [bool]$localBin
-        source_packages_total    = $srcAudit.TotalRequired
-        source_packages_present  = $srcAudit.InstalledPackages.Count
-        source_packages_missing  = $srcAudit.MissingPackages
-        source_has_dist_build    = $srcAudit.HasDistBuild
-        install_packages_present = if ($instAudit) { $instAudit.InstalledPackages.Count } else { 0 }
+        # Best-effort process cleanup
     }
 }
 
+# --- UI Helpers ---
+function Write-Banner {
+    Clear-Host
+    $installedLauncher = Test-Path (Join-Path $InstallDir "Launch-PersonalAutoEditor.cmd")
+    $installedExe      = Test-Path (Join-Path $InstallDir "PersonalAutoEditor.exe")
+    $isInstalled       = $installedLauncher -or $installedExe
+    $statusText        = if ($isInstalled) { "Installed ($InstallDir)" } else { "Not Installed to Program Files (Ready to run from folder)" }
+    $statusColor       = if ($isInstalled) { "Green" } else { "DarkYellow" }
+
+    $folderAudit = Test-LocalNpmPackages -ProjectDir $ScriptRoot
+    $pkgSummary  = if (-not $folderAudit.HasPackageJson) {
+        "No package.json in current folder"
+    } elseif ($folderAudit.AllPresent) {
+        "$($folderAudit.InstalledPackages.Count)/$($folderAudit.TotalRequired) packages ready locally"
+    } else {
+        "$($folderAudit.InstalledPackages.Count)/$($folderAudit.TotalRequired) packages present ($($folderAudit.MissingPackages.Count) missing)"
+    }
+
+    Write-Host "======================================================================" -ForegroundColor DarkCyan
+    Write-Host "  $AppName  |  Local Server & Windows Setup (v$AppVersion)" -ForegroundColor White
+    Write-Host "======================================================================" -ForegroundColor DarkCyan
+    Write-Host -NoNewline "  Install  : " -ForegroundColor Gray
+    Write-Host $statusText -ForegroundColor $statusColor
+    Write-Host -NoNewline "  Folder   : " -ForegroundColor Gray
+    Write-Host $ScriptRoot -ForegroundColor DarkGray
+    Write-Host -NoNewline "  Packages : " -ForegroundColor Gray
+    Write-Host $pkgSummary -ForegroundColor $(if ($folderAudit.AllPresent) { "Green" } else { "Yellow" })
+    Write-Host -NoNewline "  Rights   : " -ForegroundColor Gray
+    Write-Host "Administrator" -ForegroundColor Green
+    Write-Host "----------------------------------------------------------------------" -ForegroundColor DarkGray
+    Write-Host ""
+}
+
+function Pause-Menu {
+    Write-Host ""
+    Read-Host "Press Enter to return to the menu" | Out-Null
+}
+
+# --- Action 1: Start Server Locally Directly from Current Folder ---
+function Start-LocalServerFromFolder {
+    Write-Banner
+    Write-Host "  Start $AppName Locally from Current Folder" -ForegroundColor Cyan
+    Write-Host "  Folder: $ScriptRoot" -ForegroundColor Gray
+    Write-Host ""
+
+    $audit = Test-LocalNpmPackages -ProjectDir $ScriptRoot
+    if (-not $audit.HasPackageJson -or -not $audit.HasServerTs) {
+        Write-Host "  Could not find package.json and server.ts in $ScriptRoot." -ForegroundColor Red
+        Write-Host "  Place this PowerShell file in the Personal Auto Editor project folder and try again." -ForegroundColor Yellow
+        return
+    }
+
+    if (-not (Ensure-NodeToolchain)) {
+        return
+    }
+
+    # Check existing packages in current folder before running npm install
+    Write-Host "  [1/3] Checking existing packages in $ScriptRoot..." -ForegroundColor Cyan
+    if ($audit.AllPresent) {
+        Write-Host "        All $($audit.TotalRequired)/$($audit.TotalRequired) required packages are already installed (skipping npm install)." -ForegroundColor Green
+    } else {
+        Write-Host "        Found $($audit.InstalledPackages.Count)/$($audit.TotalRequired) packages ($($audit.MissingPackages.Count) missing)." -ForegroundColor Yellow
+        if ($audit.MissingPackages.Count -gt 0) {
+            $preview = ($audit.MissingPackages | Select-Object -First 8) -join ", "
+            Write-Host "        Missing: $preview" -ForegroundColor DarkGray
+        }
+        Write-Host "        Installing missing packages locally (npm install --prefer-offline)..." -ForegroundColor Cyan
+        Push-Location $ScriptRoot
+        try {
+            & npm install --prefer-offline --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE." }
+        } finally {
+            Pop-Location
+        }
+        $audit = Test-LocalNpmPackages -ProjectDir $ScriptRoot
+        if (-not $audit.AllPresent) {
+            Write-Host "        Package verification failed. Still missing: $($audit.MissingPackages -join ', ')" -ForegroundColor Red
+            return
+        }
+        Write-Host "        Verified $($audit.TotalRequired)/$($audit.TotalRequired) packages ready." -ForegroundColor Green
+    }
+
+    # Create .env in current folder if missing
+    $envFile = Join-Path $ScriptRoot ".env"
+    if (-not (Test-Path $envFile)) {
+        Write-Host ""
+        $fullModeChoice = Read-Host "  Start with 10 GB Full Mode unlocked by default? [Y/n] (Default: Y)"
+        $defaultTestMode = if ($fullModeChoice -match '^[Nn]') { "true" } else { "false" }
+        @(
+            "PORT=3000"
+            "DEFAULT_TEST_MODE=$defaultTestMode"
+            "CUTBENCH_LOCK_FULL_MODE=false"
+            "# Optional: set GEMINI_API_KEY here if you plan to use Server Gemini mode"
+            "GEMINI_API_KEY="
+        ) | Set-Content -Path $envFile -Encoding UTF8
+    }
+
+    Write-Host ""
+    $runModeChoice = Read-Host "  Run in [D]ev mode (instant Vite middleware) or [P]roduction build (dist\)? (Default: D)"
+    $useProd = ($runModeChoice -match '^[Pp]')
+    $nodeEnv = if ($useProd) { "production" } else { "development" }
+
+    if ($useProd) {
+        if ($audit.HasDistBuild) {
+            $rebuild = Read-Host "  Existing dist\ build found. Rebuild with npm run build? [y/N] (Default: N)"
+            if ($rebuild -match '^[Yy]') {
+                Push-Location $ScriptRoot
+                try {
+                    Write-Host "  [2/3] Building production frontend bundle..." -ForegroundColor Cyan
+                    & npm run build
+                    if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE." }
+                } finally {
+                    Pop-Location
+                }
+            } else {
+                Write-Host "  [2/3] Reusing existing dist\ build." -ForegroundColor Green
+            }
+        } else {
+            Push-Location $ScriptRoot
+            try {
+                Write-Host "  [2/3] Building production frontend bundle..." -ForegroundColor Cyan
+                & npm run build
+                if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE." }
+            } finally {
+                Pop-Location
+            }
+        }
+    } else {
+        Write-Host "  [2/3] Dev mode selected (no pre-build required)." -ForegroundColor Green
+    }
+
+    $port = Get-ConfiguredPort -Folder $ScriptRoot
+    $launcherPath = New-LocalLauncherCmd -TargetFolder $ScriptRoot -DefaultNodeEnv $nodeEnv
+
+    Write-RunLogEntry -Category "installer_run_local" -Summary "Started local server directly from $ScriptRoot ($nodeEnv mode, port $port)." -Details @{
+        folder        = $ScriptRoot
+        node_env      = $nodeEnv
+        port          = $port
+        packages_ok   = $audit.AllPresent
+        has_dist      = (Test-Path (Join-Path $ScriptRoot "dist\index.html"))
+    } -TargetDir $ScriptRoot
+
+    Write-Host "  [3/3] Launching local server on http://localhost:$port ..." -ForegroundColor Green
+    Write-Host "        Run log : $(Join-Path $ScriptRoot 'run-log.json')" -ForegroundColor Gray
+    Start-Process -FilePath $launcherPath -WorkingDirectory $ScriptRoot
+}
+
+# --- Action 2: Install / Update to Program Files ---
 function Register-WindowsUninstallEntry {
     param(
         [string]$DisplayIcon,
@@ -494,133 +583,86 @@ function Register-WindowsUninstallEntry {
 
 function Install-Application {
     Write-Banner
-    Write-Host "  Installing $AppName to:" -ForegroundColor Cyan
+    Write-Host "  Installing / Updating $AppName to:" -ForegroundColor Cyan
     Write-Host "  $InstallDir" -ForegroundColor White
     Write-Host ""
 
-    $foundBinary = Find-LocalBinary -ExplicitPath $BinaryPath
     $hasSourceProject = (Test-Path (Join-Path $ScriptRoot "package.json")) -and (Test-Path (Join-Path $ScriptRoot "server.ts"))
+    $explicitBinary   = ($BinaryPath -and (Test-Path $BinaryPath))
 
-    $installMode = ""
-    if ($foundBinary) {
-        Write-Host "  Found pre-built binary on this computer:" -ForegroundColor Green
-        Write-Host "  $foundBinary" -ForegroundColor White
-        Write-Host ""
-        if ($hasSourceProject) {
-            $choice = Read-Host "  Install this [B]inary or build from [S]ource project? (Default: B)"
-            if ($choice -match '^[Ss]') {
-                $installMode = "source"
-            } else {
-                $installMode = "binary"
-            }
-        } else {
-            $installMode = "binary"
-        }
-    } elseif ($hasSourceProject) {
-        Write-Host "  No standalone .exe binary detected. Found local source package (package.json + server.ts)." -ForegroundColor Cyan
-        $customPath = Read-Host "  Press Enter to build & install locally, or paste a path to an .exe binary"
-        if ($customPath -and (Test-Path $customPath.Trim('"'))) {
-            $foundBinary = (Resolve-Path $customPath.Trim('"')).Path
-            $installMode = "binary"
-        } else {
-            $installMode = "source"
-        }
-    } else {
-        $customPath = Read-Host "  Enter full path to the Personal Auto Editor .exe binary"
-        if (-not $customPath -or -not (Test-Path $customPath.Trim('"'))) {
-            Write-Host "  Binary not found. Place this installer inside the project folder or provide a valid .exe path." -ForegroundColor Red
-            return
-        }
-        $foundBinary = (Resolve-Path $customPath.Trim('"')).Path
-        $installMode = "binary"
+    if (-not $hasSourceProject -and -not $explicitBinary) {
+        Write-Host "  Could not find package.json and server.ts in $ScriptRoot." -ForegroundColor Red
+        Write-Host "  Place Install-PersonalAutoEditor.ps1 inside the project root folder and re-run." -ForegroundColor Yellow
+        return
     }
 
-    # Create target install directory
+    $installMode = if ($explicitBinary) { "binary" } else { "source" }
+
+    if ($installMode -eq "source") {
+        if (-not (Ensure-NodeToolchain)) {
+            return
+        }
+    }
+
+    # Stop any running server from InstallDir before updating files
+    Stop-RunningAppServers -TargetFolder $InstallDir
+
     if (-not (Test-Path $InstallDir)) {
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     }
 
-    # Always package installer script and README.md into the install folder
-    Copy-Item -Path $PSCommandPath -Destination (Join-Path $InstallDir "Install-PersonalAutoEditor.ps1") -Force
+    # Package installer script, launcher bat, and README.md into InstallDir
+    if ($PSCommandPath -ne (Join-Path $InstallDir "Install-PersonalAutoEditor.ps1")) {
+        Copy-Item -Path $PSCommandPath -Destination (Join-Path $InstallDir "Install-PersonalAutoEditor.ps1") -Force
+    }
     $readmeSrc = Join-Path $ScriptRoot "README.md"
-    if (Test-Path $readmeSrc) {
+    if ((Test-Path $readmeSrc) -and ($readmeSrc -ne (Join-Path $InstallDir "README.md"))) {
         Copy-Item -Path $readmeSrc -Destination (Join-Path $InstallDir "README.md") -Force
     }
     $batSrc = Join-Path $ScriptRoot "Setup-PersonalAutoEditor.bat"
-    if (Test-Path $batSrc) {
+    if ((Test-Path $batSrc) -and ($batSrc -ne (Join-Path $InstallDir "Setup-PersonalAutoEditor.bat"))) {
         Copy-Item -Path $batSrc -Destination (Join-Path $InstallDir "Setup-PersonalAutoEditor.bat") -Force
     }
 
     $launchTarget = ""
-    $launchArgs   = ""
     $packageInstallStrategy = "n/a"
 
     if ($installMode -eq "binary") {
-        Write-Host ""
-        Write-Host "  [1/3] Copying application binary..." -ForegroundColor Cyan
+        Write-Host "  [1/3] Copying specified binary $BinaryPath..." -ForegroundColor Cyan
         $destExe = Join-Path $InstallDir "PersonalAutoEditor.exe"
-        Copy-Item -Path $foundBinary -Destination $destExe -Force
-
-        # Copy optional ffmpeg.exe or assets alongside the binary if present
-        $binDir = Split-Path -Parent $foundBinary
-        $localFfmpeg = Join-Path $binDir "ffmpeg.exe"
-        if (Test-Path $localFfmpeg) {
-            Copy-Item -Path $localFfmpeg -Destination (Join-Path $InstallDir "ffmpeg.exe") -Force
-            Write-Host "        Bundled ffmpeg.exe copied." -ForegroundColor Gray
-        }
-        $assetsDir = Join-Path $ScriptRoot "assets"
-        if (Test-Path $assetsDir) {
-            Copy-Item -Path $assetsDir -Destination (Join-Path $InstallDir "assets") -Recurse -Force
-        }
-
+        Copy-Item -Path $BinaryPath -Destination $destExe -Force
         $launchTarget = $destExe
         Write-Host "  [2/3] Creating Start Menu & Desktop shortcuts..." -ForegroundColor Cyan
     } else {
-        $toolchain = Get-NodeToolchainStatus
-        if (-not $toolchain.NodeFound -or -not $toolchain.NodeMeetsMin -or -not $toolchain.NpmFound) {
-            Write-Host ""
-            if (-not $toolchain.NodeFound) {
-                Write-Host "  Node.js v$($toolchain.MinNodeMajor)+ and npm are required to build locally." -ForegroundColor Red
-            } else {
-                Write-Host "  Detected Node.js $($toolchain.NodeVersion), but v$($toolchain.MinNodeMajor)+ is required." -ForegroundColor Red
-            }
-
-            if ($toolchain.WingetFound) {
-                $autoNode = Read-Host "  Install Node.js LTS automatically using winget now? [Y/n]"
-                if (-not ($autoNode -match '^[Nn]')) {
-                    $installedOk = Install-NodeViaWinget
-                    if (-not $installedOk) { return }
-                } else {
-                    Write-Host "  Download Node.js LTS from https://nodejs.org and re-run this installer." -ForegroundColor Yellow
-                    return
+        Write-Host "  [1/4] Syncing project source files to $InstallDir..." -ForegroundColor Cyan
+        if ($ScriptRoot -ne $InstallDir) {
+            $rootFiles = @(
+                "package.json",
+                "package-lock.json",
+                "bun.lock",
+                "index.html",
+                "metadata.json",
+                "server.ts",
+                "tsconfig.json",
+                "vite.config.ts",
+                ".env.example"
+            )
+            foreach ($file in $rootFiles) {
+                $srcPath = Join-Path $ScriptRoot $file
+                if (Test-Path $srcPath) {
+                    Copy-Item -Path $srcPath -Destination (Join-Path $InstallDir $file) -Force
                 }
-            } else {
-                Write-Host "  Install Node.js LTS from https://nodejs.org and re-run this installer." -ForegroundColor Yellow
-                return
+            }
+            $srcFolder = Join-Path $ScriptRoot "src"
+            if (Test-Path $srcFolder) {
+                $mirrored = Copy-DirectoryMirror -SourceDir $srcFolder -DestDir (Join-Path $InstallDir "src")
+                if (-not $mirrored) {
+                    throw "Failed to mirror src\ directory into $InstallDir\src."
+                }
             }
         }
 
-        Write-Host ""
-        Write-Host "  [1/4] Copying project files to $InstallDir..." -ForegroundColor Cyan
-        $itemsToCopy = @(
-            "package.json",
-            "package-lock.json",
-            "index.html",
-            "metadata.json",
-            "server.ts",
-            "tsconfig.json",
-            "vite.config.ts",
-            ".env.example",
-            "src"
-        )
-        foreach ($item in $itemsToCopy) {
-            $srcPath = Join-Path $ScriptRoot $item
-            if (Test-Path $srcPath) {
-                Copy-Item -Path $srcPath -Destination (Join-Path $InstallDir $item) -Recurse -Force
-            }
-        }
-
-        # Create default .env if missing
+        # Create default .env if missing (preserve existing user .env on updates)
         $envFile = Join-Path $InstallDir ".env"
         if (-not (Test-Path $envFile)) {
             $fullModeChoice = Read-Host "  Start with 10 GB Full Mode unlocked by default? [Y/n] (Default: Y)"
@@ -635,32 +677,32 @@ function Install-Application {
             ) | Set-Content -Path $envFile -Encoding UTF8
         }
 
-        # Check existing packages BEFORE downloading via npm install
-        Write-Host "  [2/4] Checking existing local build packages (package.json vs node_modules)..." -ForegroundColor Cyan
+        # Audit existing packages BEFORE running npm install
+        Write-Host "  [2/4] Checking existing packages (package.json vs node_modules)..." -ForegroundColor Cyan
         $targetAudit = Test-LocalNpmPackages -ProjectDir $InstallDir
         $sourceAudit = Test-LocalNpmPackages -ProjectDir $ScriptRoot
 
         $needNpmInstall = $true
         if ($targetAudit.AllPresent) {
             Write-Host "        All $($targetAudit.TotalRequired)/$($targetAudit.TotalRequired) required packages are already installed in $InstallDir." -ForegroundColor Green
-            $reinstallChoice = Read-Host "        Reuse existing installed packages and skip npm install? [Y/n] (Default: Y)"
-            if (-not ($reinstallChoice -match '^[Nn]')) {
+            $reuseTarget = Read-Host "        Reuse installed packages and skip npm install? [Y/n] (Default: Y)"
+            if (-not ($reuseTarget -match '^[Nn]')) {
                 $needNpmInstall = $false
                 $packageInstallStrategy = "reused_target_node_modules"
             }
         } elseif ($sourceAudit.AllPresent -and ($ScriptRoot -ne $InstallDir)) {
-            Write-Host "        Found all $($sourceAudit.TotalRequired)/$($sourceAudit.TotalRequired) required packages already in source folder's node_modules." -ForegroundColor Green
-            $copyChoice = Read-Host "        Copy existing local node_modules instead of downloading via npm? [Y/n] (Default: Y)"
-            if (-not ($copyChoice -match '^[Nn]')) {
-                Write-Host "        Copying existing node_modules via robocopy..." -ForegroundColor Gray
-                $copied = Copy-NodeModulesFast -SourceNodeModules (Join-Path $ScriptRoot "node_modules") -DestNodeModules (Join-Path $InstallDir "node_modules")
+            Write-Host "        All $($sourceAudit.TotalRequired)/$($sourceAudit.TotalRequired) required packages are already present in source folder." -ForegroundColor Green
+            $copySrc = Read-Host "        Copy existing local node_modules instead of downloading? [Y/n] (Default: Y)"
+            if (-not ($copySrc -match '^[Nn]')) {
+                Write-Host "        Copying node_modules via robocopy..." -ForegroundColor Gray
+                $copied = Copy-DirectoryMirror -SourceDir (Join-Path $ScriptRoot "node_modules") -DestDir (Join-Path $InstallDir "node_modules")
                 $postCopyAudit = Test-LocalNpmPackages -ProjectDir $InstallDir
                 if ($copied -and $postCopyAudit.AllPresent) {
-                    Write-Host "        Reused $($postCopyAudit.TotalRequired)/$($postCopyAudit.TotalRequired) packages locally." -ForegroundColor Green
+                    Write-Host "        Verified $($postCopyAudit.TotalRequired)/$($postCopyAudit.TotalRequired) packages copied locally." -ForegroundColor Green
                     $needNpmInstall = $false
                     $packageInstallStrategy = "copied_source_node_modules"
                 } else {
-                    Write-Host "        Partial copy detected ($($postCopyAudit.MissingPackages.Count) missing); falling back to npm install --prefer-offline..." -ForegroundColor Yellow
+                    Write-Host "        Partial copy ($($postCopyAudit.MissingPackages.Count) missing); running npm install --prefer-offline..." -ForegroundColor Yellow
                 }
             }
         } else {
@@ -692,16 +734,21 @@ function Install-Application {
             if ($sourceAudit.HasDistBuild -and ($ScriptRoot -ne $InstallDir)) {
                 $reuseDist = Read-Host "        Existing production build (dist\) found in source folder. Reuse it instead of rebuilding? [y/N]"
                 if ($reuseDist -match '^[Yy]') {
-                    Copy-Item -Path $srcDist -Destination (Join-Path $InstallDir "dist") -Recurse -Force
-                    Write-Host "        Copied existing dist\ bundle." -ForegroundColor Green
-                    $skipBuild = $true
+                    $mirroredDist = Copy-DirectoryMirror -SourceDir $srcDist -DestDir (Join-Path $InstallDir "dist")
+                    if ($mirroredDist -and (Test-Path (Join-Path $InstallDir "dist\index.html"))) {
+                        Write-Host "        Copied existing dist\ bundle." -ForegroundColor Green
+                        $skipBuild = $true
+                    }
                 }
             }
 
             if (-not $skipBuild) {
-                Write-Host "  [3/4] Building production frontend bundle..." -ForegroundColor Cyan
+                Write-Host "  [3/4] Building production frontend bundle (npm run build)..." -ForegroundColor Cyan
                 & npm run build
                 if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE." }
+                if (-not (Test-Path (Join-Path $InstallDir "dist\index.html"))) {
+                    throw "Build completed but dist\index.html was not generated."
+                }
             } else {
                 Write-Host "  [3/4] Reused pre-built dist\ bundle." -ForegroundColor Green
             }
@@ -709,21 +756,7 @@ function Install-Application {
             Pop-Location
         }
 
-        # Create local localhost launcher script
-        $launcherPath = Join-Path $InstallDir "Launch-PersonalAutoEditor.cmd"
-        $launcherContent = @"
-@echo off
-title Personal Auto Editor (http://localhost:3000)
-cd /d "$InstallDir"
-echo Starting Personal Auto Editor on http://localhost:3000 ...
-start "" /b cmd /c "timeout /t 2 /nobreak >nul & start http://localhost:3000"
-set NODE_ENV=production
-npx tsx server.ts
-pause
-"@
-        Set-Content -Path $launcherPath -Value $launcherContent -Encoding ASCII
-
-        $launchTarget = $launcherPath
+        $launchTarget = New-LocalLauncherCmd -TargetFolder $InstallDir -DefaultNodeEnv "production"
         Write-Host "  [4/4] Creating Start Menu & Desktop shortcuts..." -ForegroundColor Cyan
     }
 
@@ -731,7 +764,6 @@ pause
     New-AppShortcut `
         -ShortcutPath (Join-Path $StartMenuDir "$AppName.lnk") `
         -TargetPath $launchTarget `
-        -Arguments $launchArgs `
         -WorkingDirectory $InstallDir `
         -Description "Launch $AppName"
 
@@ -740,31 +772,32 @@ pause
         -TargetPath "powershell.exe" `
         -Arguments "-NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\Install-PersonalAutoEditor.ps1`"" `
         -WorkingDirectory $InstallDir `
-        -Description "Install, Uninstall, or view Help for $AppName"
+        -Description "Run locally, Install, Uninstall, or view Help for $AppName"
 
     New-AppShortcut `
         -ShortcutPath (Join-Path $DesktopDir "$AppName.lnk") `
         -TargetPath $launchTarget `
-        -Arguments $launchArgs `
         -WorkingDirectory $InstallDir `
         -Description "Launch $AppName"
 
-    # Register in Windows Add/Remove Programs
     Write-Host "  Registering Windows Installed Apps entry..." -ForegroundColor Cyan
     Register-WindowsUninstallEntry -DisplayIcon $launchTarget -InstalledPath $InstallDir
 
-    # Initialize run-log.json inside InstallDir and grant standard Users modify permission so non-admin runs can log cleanly
+    # Initialize run-log.json in InstallDir and grant standard Users modify permission for non-admin launches
     Write-RunLogEntry -Category "installer_install" -Summary "Installed $AppName ($installMode mode) to $InstallDir." -Details @{
         install_mode     = $installMode
         install_dir      = $InstallDir
         launch_target    = $launchTarget
         package_strategy = $packageInstallStrategy
     } -TargetDir $InstallDir
-    Write-RunLogEntry -Category "installer_install" -Summary "Installed $AppName ($installMode mode) to $InstallDir." -Details @{
-        install_mode     = $installMode
-        install_dir      = $InstallDir
-        package_strategy = $packageInstallStrategy
-    } -TargetDir $ScriptRoot
+
+    if ($ScriptRoot -ne $InstallDir) {
+        Write-RunLogEntry -Category "installer_install" -Summary "Installed $AppName ($installMode mode) to $InstallDir." -Details @{
+            install_mode     = $installMode
+            install_dir      = $InstallDir
+            package_strategy = $packageInstallStrategy
+        } -TargetDir $ScriptRoot
+    }
 
     $installedLogFile = Join-Path $InstallDir "run-log.json"
     if (Test-Path $installedLogFile) {
@@ -774,52 +807,160 @@ pause
     Write-Host ""
     Write-Host "  Installation completed successfully!" -ForegroundColor Green
     Write-Host "  Location : $InstallDir" -ForegroundColor Gray
+    Write-Host "  Launcher : $launchTarget" -ForegroundColor Gray
     Write-Host "  Run Log  : $installedLogFile" -ForegroundColor Gray
     Write-Host "  Shortcut : Desktop & Start Menu -> $AppName" -ForegroundColor Gray
     Write-Host ""
 
     $launchNow = Read-Host "  Launch $AppName now? [Y/n]"
     if (-not ($launchNow -match '^[Nn]')) {
-        Start-Application
+        Start-InstalledApplication
     }
 }
 
-function Start-Application {
-    $exePath      = Join-Path $InstallDir "PersonalAutoEditor.exe"
+# --- Action 3: Launch Installed App (from Program Files) ---
+function Start-InstalledApplication {
     $launcherPath = Join-Path $InstallDir "Launch-PersonalAutoEditor.cmd"
+    $exePath      = Join-Path $InstallDir "PersonalAutoEditor.exe"
 
-    if (Test-Path $exePath) {
+    if (Test-Path $launcherPath) {
+        $port = Get-ConfiguredPort -Folder $InstallDir
+        Write-Host "  Starting installed server on http://localhost:$port ..." -ForegroundColor Green
+        Write-RunLogEntry -Category "installer_launch" -Summary "Launched installed server via Launch-PersonalAutoEditor.cmd (port $port)." -TargetDir $InstallDir
+        Start-Process -FilePath $launcherPath -WorkingDirectory $InstallDir
+    } elseif (Test-Path $exePath) {
         Write-Host "  Launching $exePath..." -ForegroundColor Green
         Write-RunLogEntry -Category "installer_launch" -Summary "Launched $exePath." -TargetDir $InstallDir
         Start-Process -FilePath $exePath -WorkingDirectory $InstallDir
-    } elseif (Test-Path $launcherPath) {
-        Write-Host "  Starting local server and opening http://localhost:3000 ..." -ForegroundColor Green
-        Write-RunLogEntry -Category "installer_launch" -Summary "Launched local server via Launch-PersonalAutoEditor.cmd." -TargetDir $InstallDir
-        Start-Process -FilePath $launcherPath -WorkingDirectory $InstallDir
     } else {
-        Write-Host "  $AppName is not installed yet. Run option [1] to install first." -ForegroundColor Yellow
+        Write-Host "  $AppName is not installed in $InstallDir yet." -ForegroundColor Yellow
+        Write-Host "  Use option [1] to run directly from the current folder, or [2] to install to Program Files." -ForegroundColor Gray
     }
 }
 
+# --- Action 4: Full System & Package Installation Audit ---
+function Test-Prerequisites {
+    Write-Banner
+    Write-Host "  Checking What Is Already Installed" -ForegroundColor Cyan
+    Write-Host ""
+
+    $toolchain = Get-NodeToolchainStatus
+    if ($toolchain.NodeFound -and $toolchain.NodeMeetsMin) {
+        Write-Host "  [OK]   Node.js          : $($toolchain.NodeVersion) ($($toolchain.NodeSource))" -ForegroundColor Green
+    } elseif ($toolchain.NodeFound) {
+        Write-Host "  [WARN] Node.js too old  : $($toolchain.NodeVersion) (need v$($toolchain.MinNodeMajor)+)" -ForegroundColor Yellow
+    } else {
+        Write-Host "  [MISS] Node.js          : Not found on PATH (need v$($toolchain.MinNodeMajor)+)" -ForegroundColor Yellow
+    }
+
+    if ($toolchain.NpmFound) {
+        Write-Host "  [OK]   npm              : v$($toolchain.NpmVersion)" -ForegroundColor Green
+    } else {
+        Write-Host "  [MISS] npm              : Not found on PATH" -ForegroundColor Yellow
+    }
+
+    if ($toolchain.WingetFound) {
+        Write-Host "  [OK]   winget           : Available (can auto-install Node.js LTS if missing)" -ForegroundColor Green
+    } else {
+        Write-Host "  [OPT]  winget           : Not available" -ForegroundColor DarkGray
+    }
+
+    $ffmpegCmd = Get-Command ffmpeg -ErrorAction SilentlyContinue
+    if ($ffmpegCmd) {
+        Write-Host "  [OK]   FFmpeg           : $($ffmpegCmd.Source)" -ForegroundColor Green
+    } else {
+        Write-Host "  [OPT]  FFmpeg           : Not on PATH (optional for future native AMD AMF export)" -ForegroundColor DarkGray
+    }
+
+    Write-Host ""
+    Write-Host "  Project Packages (Current Folder: $ScriptRoot):" -ForegroundColor Cyan
+    $srcAudit = Test-LocalNpmPackages -ProjectDir $ScriptRoot
+    if ($srcAudit.HasPackageJson) {
+        if ($srcAudit.AllPresent) {
+            Write-Host "  [OK]   node_modules     : $($srcAudit.InstalledPackages.Count)/$($srcAudit.TotalRequired) required packages present (vite.cmd + tsx.cmd OK)" -ForegroundColor Green
+        } elseif ($srcAudit.HasNodeModules) {
+            Write-Host "  [WARN] node_modules     : $($srcAudit.InstalledPackages.Count)/$($srcAudit.TotalRequired) packages present" -ForegroundColor Yellow
+            if ($srcAudit.MissingPackages.Count -gt 0) {
+                $preview = ($srcAudit.MissingPackages | Select-Object -First 8) -join ", "
+                Write-Host "         Missing packages : $preview" -ForegroundColor Yellow
+            }
+            if ($srcAudit.MissingBinaries.Count -gt 0) {
+                Write-Host "         Missing CLI bins : $($srcAudit.MissingBinaries -join ', ')" -ForegroundColor Yellow
+            }
+        } else {
+            Write-Host "  [MISS] node_modules     : Not installed yet ($($srcAudit.TotalRequired) packages required)" -ForegroundColor Yellow
+        }
+        $distLabel = if ($srcAudit.HasDistBuild) { "Built (dist\index.html present)" } else { "Not built yet (dev mode still works immediately)" }
+        Write-Host "  [INFO] dist\ build      : $distLabel" -ForegroundColor Gray
+    } else {
+        Write-Host "  [INFO] package.json     : Not found in $ScriptRoot" -ForegroundColor DarkGray
+    }
+
+    Write-Host ""
+    Write-Host "  Program Files Installation ($InstallDir):" -ForegroundColor Cyan
+    $instAudit = $null
+    if (Test-Path (Join-Path $InstallDir "package.json")) {
+        $instAudit = Test-LocalNpmPackages -ProjectDir $InstallDir
+        $hasLauncher = Test-Path (Join-Path $InstallDir "Launch-PersonalAutoEditor.cmd")
+        Write-Host "  [OK]   App Installed    : Yes (Launcher present: $hasLauncher)" -ForegroundColor Green
+        if ($instAudit.AllPresent) {
+            Write-Host "  [OK]   node_modules     : $($instAudit.InstalledPackages.Count)/$($instAudit.TotalRequired) packages installed" -ForegroundColor Green
+        } else {
+            Write-Host "  [WARN] node_modules     : $($instAudit.InstalledPackages.Count)/$($instAudit.TotalRequired) packages installed ($($instAudit.MissingPackages.Count) missing)" -ForegroundColor Yellow
+        }
+        $instDist = if ($instAudit.HasDistBuild) { "Built (dist\index.html present)" } else { "Missing (re-run Install to build)" }
+        Write-Host "  [INFO] dist\ build      : $instDist" -ForegroundColor Gray
+    } else {
+        Write-Host "  [INFO] App Installed    : Not installed in Program Files yet" -ForegroundColor Gray
+    }
+
+    Write-Host ""
+    try {
+        $gpus = Get-CimInstance Win32_VideoController -ErrorAction Stop | Select-Object -ExpandProperty Name
+        foreach ($gpu in $gpus) {
+            Write-Host "  [GPU]  Detected         : $gpu" -ForegroundColor Gray
+        }
+    } catch {
+        Write-Host "  [GPU]  Unable to query GPU adapter." -ForegroundColor DarkGray
+    }
+
+    Write-RunLogEntry -Category "installer_prereq_check" -Summary "Checked installed tools, packages, and build state." -Details @{
+        node_installed           = $toolchain.NodeFound
+        node_version             = $toolchain.NodeVersion
+        node_meets_min           = $toolchain.NodeMeetsMin
+        npm_installed            = $toolchain.NpmFound
+        npm_version              = $toolchain.NpmVersion
+        winget_available         = $toolchain.WingetFound
+        ffmpeg_installed         = [bool]$ffmpegCmd
+        source_packages_total    = $srcAudit.TotalRequired
+        source_packages_present  = $srcAudit.InstalledPackages.Count
+        source_packages_missing  = $srcAudit.MissingPackages
+        source_has_dist_build    = $srcAudit.HasDistBuild
+        install_present          = [bool]$instAudit
+        install_packages_present = if ($instAudit) { $instAudit.InstalledPackages.Count } else { 0 }
+    }
+}
+
+# --- Action 5: Clean Uninstall ---
 function Uninstall-Application {
     Write-Banner
     Write-Host "  Uninstall $AppName" -ForegroundColor Yellow
     Write-Host ""
 
     if (-not (Test-Path $InstallDir) -and -not (Test-Path $RegKeyPath)) {
-        Write-Host "  $AppName does not appear to be installed on this computer." -ForegroundColor Gray
+        Write-Host "  $AppName is not currently installed in $InstallDir." -ForegroundColor Gray
         return
     }
 
-    $confirm = Read-Host "  Are you sure you want to completely remove $AppName? [y/N]"
+    $confirm = Read-Host "  Remove $AppName from Program Files, shortcuts, and Windows Registry? [y/N]"
     if (-not ($confirm -match '^[Yy]')) {
         Write-Host "  Uninstall cancelled." -ForegroundColor Gray
         return
     }
 
     Write-Host ""
-    Write-Host "  [1/3] Stopping any running $AppName processes..." -ForegroundColor Cyan
-    Get-Process -Name "PersonalAutoEditor" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Write-Host "  [1/3] Stopping any running $AppName server processes..." -ForegroundColor Cyan
+    Stop-RunningAppServers -TargetFolder $InstallDir
 
     Write-Host "  [2/3] Removing Start Menu & Desktop shortcuts..." -ForegroundColor Cyan
     $desktopLnk = Join-Path $DesktopDir "$AppName.lnk"
@@ -831,8 +972,13 @@ function Uninstall-Application {
         Remove-Item -Path $RegKeyPath -Recurse -Force -ErrorAction SilentlyContinue
     }
 
+    if ($ScriptRoot -ne $InstallDir) {
+        Write-RunLogEntry -Category "installer_uninstall" -Summary "Uninstalled $AppName from $InstallDir." -Details @{
+            install_dir = $InstallDir
+        } -TargetDir $ScriptRoot
+    }
+
     if (Test-Path $InstallDir) {
-        # If running directly from inside InstallDir, schedule self-cleanup after exit
         if ($PSCommandPath -like "$InstallDir*") {
             Write-Host "  Scheduling final folder removal after script exit..." -ForegroundColor Gray
             Start-Process -FilePath "cmd.exe" -ArgumentList "/c timeout /t 2 /nobreak >nul & rmdir /s /q `"$InstallDir`"" -WindowStyle Hidden
@@ -845,6 +991,7 @@ function Uninstall-Application {
     Write-Host "  $AppName has been uninstalled cleanly." -ForegroundColor Green
 }
 
+# --- Action 6: Paginated README.md Help & Usage Viewer ---
 function Show-HelpAndInstructions {
     Write-Banner
     Write-Host "  Help & Usage Instructions (Loaded from README.md)" -ForegroundColor Cyan
@@ -866,11 +1013,12 @@ function Show-HelpAndInstructions {
             "# Personal Auto Editor - Quick Guide",
             "",
             "README.md was not found next to the installer. Built-in summary:",
-            "- Run [1] Install to copy or build the app into C:\Program Files\Personal Auto Editor.",
-            "- Launch via Desktop shortcut or option [2] to open http://localhost:3000.",
+            "- Choose [1] to start the local web server directly from this folder on http://localhost:3000.",
+            "- Choose [2] to install/update into C:\Program Files\Personal Auto Editor with shortcuts.",
+            "- Choose [4] to verify Node.js 18+, npm, and required packages in node_modules.",
             "- Use Dry Run Lab to verify 1 GB Test Mode and 10 GB Full Mode with 0 tokens.",
-            "- Open Settings to toggle Full Mode (10 GB) and configure Custom Base URL + API Key.",
-            "- Run [3] Uninstall anytime to cleanly remove shortcuts, registry keys, and program files."
+            "- Open Settings to unlock Full Mode (10 GB), set Custom Base URL + API Key, or download run-log.json.",
+            "- Choose [5] anytime to cleanly uninstall from Program Files."
         )
     }
 
@@ -915,35 +1063,38 @@ function Show-HelpAndInstructions {
 
 # --- Entry Point ---
 switch ($Action) {
+    "RunLocal"  { Start-LocalServerFromFolder; Pause-Menu; exit }
     "Install"   { Install-Application; Pause-Menu; exit }
-    "Uninstall" { Uninstall-Application; Pause-Menu; exit }
-    "Launch"    { Start-Application; exit }
-    "Help"      { Show-HelpAndInstructions; Pause-Menu; exit }
+    "Launch"    { Start-InstalledApplication; exit }
     "Check"     { Test-Prerequisites; Pause-Menu; exit }
+    "Uninstall" { Uninstall-Application; Pause-Menu; exit }
+    "Help"      { Show-HelpAndInstructions; Pause-Menu; exit }
 }
 
 while ($true) {
     Write-Banner
     Write-Host "  Select an option:" -ForegroundColor White
     Write-Host ""
-    Write-Host "    [1] Install / Update $AppName" -ForegroundColor Green
-    Write-Host "    [2] Launch $AppName (Localhost Browser UI)" -ForegroundColor Cyan
-    Write-Host "    [3] Uninstall $AppName" -ForegroundColor Red
-    Write-Host "    [4] Help & Usage Instructions (Read README.md)" -ForegroundColor Yellow
-    Write-Host "    [5] Check System Prerequisites (Node, npm, FFmpeg, GPU)" -ForegroundColor Gray
+    Write-Host "    [1] Start Server Locally (Run from Current Folder)" -ForegroundColor Cyan
+    Write-Host "    [2] Install / Update $AppName (to Program Files)" -ForegroundColor Green
+    Write-Host "    [3] Launch Installed App (from Program Files)" -ForegroundColor White
+    Write-Host "    [4] Check What's Already Installed (Node, Packages, Build)" -ForegroundColor Gray
+    Write-Host "    [5] Uninstall $AppName (from Program Files)" -ForegroundColor Red
+    Write-Host "    [6] Help & Usage Instructions (Read README.md)" -ForegroundColor Yellow
     Write-Host "    [Q] Quit" -ForegroundColor DarkGray
     Write-Host ""
 
-    $selection = Read-Host "  Enter choice [1-5, Q]"
+    $selection = Read-Host "  Enter choice [1-6, Q]"
     switch ($selection.Trim().ToUpper()) {
-        "1" { Install-Application; Pause-Menu }
-        "2" { Start-Application; Pause-Menu }
-        "3" { Uninstall-Application; Pause-Menu }
-        "4" { Show-HelpAndInstructions; Pause-Menu }
-        "5" { Test-Prerequisites; Pause-Menu }
+        "1" { Start-LocalServerFromFolder; Pause-Menu }
+        "2" { Install-Application; Pause-Menu }
+        "3" { Start-InstalledApplication; Pause-Menu }
+        "4" { Test-Prerequisites; Pause-Menu }
+        "5" { Uninstall-Application; Pause-Menu }
+        "6" { Show-HelpAndInstructions; Pause-Menu }
         "Q" { Write-Host ""; Write-Host "  Goodbye." -ForegroundColor Gray; exit 0 }
         default {
-            Write-Host "  Invalid selection. Please choose 1-5 or Q." -ForegroundColor Yellow
+            Write-Host "  Invalid selection. Please choose 1-6 or Q." -ForegroundColor Yellow
             Start-Sleep -Seconds 1
         }
     }

@@ -539,12 +539,12 @@ async function createServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
+    app.use((_req, res) => {
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
         res.sendFile(indexHtml);
       } else {
-        res.status(404).send('Build output not found.');
+        res.status(404).send('Build output not found. Run npm run build first.');
       }
     });
   }

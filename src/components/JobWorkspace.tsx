@@ -15,7 +15,7 @@ import {
   formatTimestamp,
   getFeatureLimits,
 } from '../config/featureLimits';
-import { browserMediaProcessor } from '../engine/mediaProcessor';
+import { recordClientRunLog } from '../utils/runLogClient';
 import type {
   ClipCandidate,
   CutBenchSettings,
@@ -28,7 +28,7 @@ interface JobWorkspaceProps {
   settings: CutBenchSettings;
   activePreset: PresetConfig;
   customApiKey: string;
-  onRunRealFileDryRun: (file: File) => Promise<void>;
+  onRunRealFileDryRun: (file: File, overrideTestMode?: boolean) => Promise<string | null>;
   onDisableTestMode: () => void;
   onUpdateJob: (job: DryRunJobRecord) => void;
   onSwitchToLab: () => void;
@@ -84,28 +84,56 @@ export function JobWorkspace({
     return job.clip_content.filter((c) => c.candidate_id === activeCandidate.id);
   }, [job, activeCandidate]);
 
-  async function handleFileSelect(file: File | null) {
+  async function handleFileSelect(file: File | null, overrideTestMode?: boolean) {
     if (!file) return;
+    const effectiveTestMode =
+      typeof overrideTestMode === 'boolean' ? overrideTestMode : settings.isTestMode;
     setFileGateWarning(null);
-    const gate = evaluateFileSizeGate(file.size, settings.isTestMode);
+    setLiveError(null);
+    const gate = evaluateFileSizeGate(file.size, effectiveTestMode);
     if (!gate.allowed) {
       setFileGateWarning({
         file,
         message: gate.message,
         canUnlock: gate.canUnlockByDisablingTestMode,
       });
+      void recordClientRunLog({
+        category: 'local_file_probe',
+        level: 'warn',
+        mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_10gb',
+        dry_run: settings.dryRunOnly,
+        provider_mode: settings.providerMode,
+        runOutcome: 'blocked',
+        summary: `Blocked local video probe for ${file.name} (${formatBytes(file.size)}): ${gate.reason}`,
+        details: {
+          file_name: file.name,
+          file_size_bytes: file.size,
+          active_cap_gb: gate.activeCapGb,
+          can_unlock: gate.canUnlockByDisablingTestMode,
+        },
+      });
       return;
     }
 
     try {
-      const probed = await browserMediaProcessor.probeLocalFileMetadata(file, settings.isTestMode);
+      const nextUrl = await onRunRealFileDryRun(file, effectiveTestMode);
       if (localPreviewUrl) {
         URL.revokeObjectURL(localPreviewUrl);
       }
-      setLocalPreviewUrl(probed.objectUrl);
-      await onRunRealFileDryRun(file);
+      setLocalPreviewUrl(nextUrl);
     } catch (err) {
-      setLiveError(err instanceof Error ? err.message : 'Unable to probe selected file.');
+      const msg = err instanceof Error ? err.message : 'Unable to probe selected file.';
+      setLiveError(msg);
+      void recordClientRunLog({
+        category: 'local_file_probe',
+        level: 'error',
+        mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_10gb',
+        dry_run: settings.dryRunOnly,
+        provider_mode: settings.providerMode,
+        runOutcome: 'error',
+        summary: `Failed to probe local video file ${file.name}: ${msg}`,
+        details: { file_name: file.name, file_size_bytes: file.size },
+      });
     }
   }
 
@@ -264,7 +292,7 @@ export function JobWorkspace({
                 const fileToRetry = fileGateWarning.file;
                 setFileGateWarning(null);
                 onDisableTestMode();
-                await onRunRealFileDryRun(fileToRetry);
+                await handleFileSelect(fileToRetry, false);
               }}
               className="inline-flex items-center gap-2 rounded-md bg-amber-400 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-300 whitespace-nowrap shrink-0 cursor-pointer"
             >

@@ -11,16 +11,17 @@ Designed to run cleanly on **Windows (`localhost:3000`)** without needing GitHub
 1. Download or clone this repository to your Windows PC.
 2. Double-click **`Setup-PersonalAutoEditor.bat`** (recommended), or right-click **`Install-PersonalAutoEditor.ps1`** and choose **Run with PowerShell**.
 3. Approve the Windows Administrator (UAC) prompt.
-4. Use the interactive installer menu:
-   - **`[1] Install / Update`** — Installs Personal Auto Editor to `C:\Program Files\Personal Auto Editor`. If building from source, it verifies Node.js 18+ (offering automatic `winget` install if missing), audits `package.json` against existing `node_modules` (reusing already-installed packages or pre-built `dist/` bundles to skip redundant downloads), creates Start Menu & Desktop shortcuts, and registers the app in Windows Installed Apps.
-   - **`[2] Launch App`** — Starts the local server on `http://localhost:3000` and opens it in your default browser.
-   - **`[3] Uninstall`** — Cleanly stops the app and removes program files, shortcuts, and Windows Uninstall registry entries.
-   - **`[4] Help & Instructions`** — Displays this `README.md` guide directly inside the PowerShell window.
-   - **`[5] Check Prerequisites`** — Verifies Node.js 18+, npm, `winget`, FFmpeg, GPU adapters, and every required package in `package.json` vs. `node_modules`.
+4. Use the interactive PowerShell menu:
+   - **`[1] Start Server Locally (Run from Current Folder)`** — Checks Node.js 18+ and existing `node_modules` packages right inside the current folder (skipping downloads if already installed), starts `server.ts` locally, and opens `http://localhost:3000` in your browser—no Program Files install or `.exe` needed.
+   - **`[2] Install / Update (to Program Files)`** — Syncs the app into `C:\Program Files\Personal Auto Editor`, reuses/copies existing local `node_modules` packages or installs missing ones, runs `npm run build`, creates Desktop & Start Menu shortcuts, and registers Windows Uninstall.
+   - **`[3] Launch Installed App`** — Starts the installed local server from `C:\Program Files\Personal Auto Editor` and opens it in your default browser.
+   - **`[4] Check What's Already Installed`** — Audits Node.js 18+, npm, `winget`, FFmpeg, GPUs, `package.json` vs. `node_modules` in both the current folder and Program Files, and `dist\` build status.
+   - **`[5] Uninstall`** — Stops any running Node server from Program Files and removes shortcuts, registry keys, and program files.
+   - **`[6] Help & Usage Instructions`** — Displays this `README.md` guide formatted and paginated directly on screen.
 
-### Prerequisites (For Source / Local Node Build)
+### Prerequisites
 - **Windows 10 or Windows 11** (64-bit)
-- **Node.js 18+** (includes `npm`) — verified automatically by the installer (can auto-install via `winget` if missing)
+- **Node.js 18+** (includes `npm`) — verified automatically (can auto-install via `winget` if missing)
 - **Optional:** `ffmpeg.exe` on `PATH` (for future native AMD `d3d11va` + `h264_amf` clipping)
 - **Optional:** Ollama or LM Studio running locally (Vulkan backend recommended on AMD GPUs)
 

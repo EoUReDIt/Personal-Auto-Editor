@@ -260,12 +260,17 @@ export default function App() {
     }
   }
 
-  async function handleRunRealFileDryRun(file: File) {
-    const probed = await browserMediaProcessor.probeLocalFileMetadata(file, settings.isTestMode);
+  async function handleRunRealFileDryRun(
+    file: File,
+    overrideTestMode?: boolean
+  ): Promise<string | null> {
+    const effectiveTestMode =
+      typeof overrideTestMode === 'boolean' ? overrideTestMode : settings.isTestMode;
+    const probed = await browserMediaProcessor.probeLocalFileMetadata(file, effectiveTestMode);
     const record = runDryRunPipeline({
       profile: probed.descriptor,
       preset: activePreset,
-      isTestMode: settings.isTestMode,
+      isTestMode: effectiveTestMode,
       providerMode: settings.providerMode,
       customBaseUrl: settings.customBaseUrl,
       customModel: settings.customModel,
@@ -279,7 +284,7 @@ export default function App() {
     void recordClientRunLog({
       category: 'local_file_probe',
       level: 'info',
-      mode: settings.isTestMode ? 'test_mode_1gb' : 'full_mode_10gb',
+      mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_10gb',
       dry_run: settings.dryRunOnly,
       provider_mode: settings.providerMode,
       runOutcome: 'completed',
@@ -294,6 +299,8 @@ export default function App() {
         peak_heap_mb: record.peak_heap_mb,
       },
     });
+
+    return probed.objectUrl;
   }
 
   async function handleUpdateJob(updated: DryRunJobRecord) {
