@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import {
   X,
   LockOpen,
@@ -7,9 +7,16 @@ import {
   Trash2,
   Eye,
   EyeOff,
+  Download,
+  RefreshCw,
 } from 'lucide-react';
-import { useState } from 'react';
 import { validateCustomEndpointUrl } from '../engine/dryRunPipeline';
+import {
+  clearServerRunLog,
+  downloadRunLogFile,
+  fetchRunLog,
+  type RunLogSnapshot,
+} from '../utils/runLogClient';
 import type { AiProviderMode, CutBenchSettings, SystemCapabilities } from '../types/cutbench';
 
 interface SettingsModalProps {
@@ -64,14 +71,23 @@ export function SettingsModal({
   onClearHistory,
 }: SettingsModalProps) {
   const [showKey, setShowKey] = useState(false);
+  const [runLog, setRunLog] = useState<RunLogSnapshot | null>(null);
+  const [logNotice, setLogNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
+    let active = true;
+    fetchRunLog().then((doc) => {
+      if (active) setRunLog(doc);
+    });
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      active = false;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
@@ -397,7 +413,56 @@ export function SettingsModal({
             )}
           </div>
 
-          {/* 4. Local IndexedDB Maintenance */}
+          {/* 4. Local JSON Run Log (run-log.json) */}
+          <div className="py-5 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="space-y-1 min-w-0">
+                <div className="text-sm font-medium text-slate-100">
+                  JSON Run Log (run-log.json)
+                </div>
+                <p className="text-xs text-slate-400 max-w-md">
+                  Automatically created and updated in the folder the app runs from for debugging dry runs, live provider calls, and error traces (API keys are always redacted).
+                </p>
+                {runLog && (
+                  <div className="pt-1 text-xs font-mono text-slate-400 tabular-nums break-all">
+                    {runLog.log_file} · {runLog.summary.total_events} events · {runLog.summary.error_count} errors
+                  </div>
+                )}
+                {logNotice && (
+                  <div className="text-xs text-emerald-400">{logNotice}</div>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await downloadRunLogFile();
+                    setLogNotice(ok ? 'Downloaded run-log.json' : 'Log server unavailable');
+                    setTimeout(() => setLogNotice(null), 2000);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Download JSON</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const fresh = await clearServerRunLog();
+                    setRunLog(fresh);
+                    setLogNotice('Reset run-log.json');
+                    setTimeout(() => setLogNotice(null), 2000);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-700 cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Reset Log</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 5. Local IndexedDB Maintenance */}
           <div className="py-5 flex items-center justify-between gap-4">
             <div>
               <div className="text-sm font-medium text-slate-100">Local IndexedDB History</div>

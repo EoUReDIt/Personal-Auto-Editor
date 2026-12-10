@@ -97,6 +97,87 @@ function Pause-Menu {
     Read-Host "Press Enter to return to the menu" | Out-Null
 }
 
+function Write-RunLogEntry {
+    param(
+        [string]$Category,
+        [string]$Level = "info",
+        [string]$Summary,
+        [hashtable]$Details = @{},
+        [string]$TargetDir = $ScriptRoot
+    )
+    try {
+        if (-not (Test-Path $TargetDir)) { return }
+        $logFile = Join-Path $TargetDir "run-log.json"
+        $now = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+
+        $doc = $null
+        if (Test-Path $logFile) {
+            try {
+                $doc = Get-Content -Path $logFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            } catch {
+                $doc = $null
+            }
+        }
+
+        if (-not $doc) {
+            $doc = [PSCustomObject]@{
+                app            = $AppName
+                schema_version = "1.0"
+                log_file       = $logFile
+                created_at     = $now
+                updated_at     = $now
+                environment    = [PSCustomObject]@{
+                    platform     = "win32"
+                    arch         = $env:PROCESSOR_ARCHITECTURE
+                    node_version = "powershell-$($PSVersionTable.PSVersion)"
+                    cwd          = $TargetDir
+                }
+                summary        = [PSCustomObject]@{
+                    total_events     = 0
+                    completed_runs   = 0
+                    blocked_runs     = 0
+                    error_count      = 0
+                    last_mode        = $null
+                    last_provider    = $null
+                    total_tokens_in  = 0
+                    total_tokens_out = 0
+                }
+                entries        = @()
+            }
+        }
+
+        $entry = [PSCustomObject]@{
+            id        = "log_$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
+            timestamp = $now
+            source    = "installer"
+            category  = $Category
+            level     = $Level
+            summary   = $Summary
+            details   = $Details
+        }
+
+        $existingEntries = @()
+        if ($doc.entries) { $existingEntries = @($doc.entries) }
+        $existingEntries += $entry
+        if ($existingEntries.Count -gt 500) {
+            $existingEntries = $existingEntries[($existingEntries.Count - 500)..($existingEntries.Count - 1)]
+        }
+
+        $doc.updated_at = $now
+        $doc.log_file = $logFile
+        $doc.summary.total_events = [int]$doc.summary.total_events + 1
+        if ($Level -eq "error") {
+            $doc.summary.error_count = [int]$doc.summary.error_count + 1
+        }
+        $doc.entries = $existingEntries
+
+        $json = $doc | ConvertTo-Json -Depth 8
+        Set-Content -Path $logFile -Value $json -Encoding UTF8
+    } catch {
+        # Never block installer UX on log write failure
+    }
+}
+
 function New-AppShortcut {
     param(
         [string]$ShortcutPath,
@@ -185,6 +266,13 @@ function Test-Prerequisites {
         }
     } catch {
         Write-Host "  [GPU]  Unable to query GPU adapter." -ForegroundColor DarkGray
+    }
+
+    Write-RunLogEntry -Category "installer_prereq_check" -Summary "Checked Windows prerequisites." -Details @{
+        node_installed   = [bool]$nodeCmd
+        npm_installed    = [bool]$npmCmd
+        ffmpeg_installed = [bool]$ffmpegCmd
+        binary_found     = [bool]$localBin
     }
 }
 
@@ -394,9 +482,26 @@ pause
     Write-Host "  Registering Windows Installed Apps entry..." -ForegroundColor Cyan
     Register-WindowsUninstallEntry -DisplayIcon $launchTarget -InstalledPath $InstallDir
 
+    # Initialize run-log.json inside InstallDir and grant standard Users modify permission so non-admin runs can log cleanly
+    Write-RunLogEntry -Category "installer_install" -Summary "Installed $AppName ($installMode mode) to $InstallDir." -Details @{
+        install_mode = $installMode
+        install_dir  = $InstallDir
+        launch_target = $launchTarget
+    } -TargetDir $InstallDir
+    Write-RunLogEntry -Category "installer_install" -Summary "Installed $AppName ($installMode mode) to $InstallDir." -Details @{
+        install_mode = $installMode
+        install_dir  = $InstallDir
+    } -TargetDir $ScriptRoot
+
+    $installedLogFile = Join-Path $InstallDir "run-log.json"
+    if (Test-Path $installedLogFile) {
+        & icacls $installedLogFile /grant "*S-1-5-32-545:(M)" /Q | Out-Null
+    }
+
     Write-Host ""
     Write-Host "  Installation completed successfully!" -ForegroundColor Green
     Write-Host "  Location : $InstallDir" -ForegroundColor Gray
+    Write-Host "  Run Log  : $installedLogFile" -ForegroundColor Gray
     Write-Host "  Shortcut : Desktop & Start Menu -> $AppName" -ForegroundColor Gray
     Write-Host ""
 
@@ -412,9 +517,11 @@ function Start-Application {
 
     if (Test-Path $exePath) {
         Write-Host "  Launching $exePath..." -ForegroundColor Green
+        Write-RunLogEntry -Category "installer_launch" -Summary "Launched $exePath." -TargetDir $InstallDir
         Start-Process -FilePath $exePath -WorkingDirectory $InstallDir
     } elseif (Test-Path $launcherPath) {
         Write-Host "  Starting local server and opening http://localhost:3000 ..." -ForegroundColor Green
+        Write-RunLogEntry -Category "installer_launch" -Summary "Launched local server via Launch-PersonalAutoEditor.cmd." -TargetDir $InstallDir
         Start-Process -FilePath $launcherPath -WorkingDirectory $InstallDir
     } else {
         Write-Host "  $AppName is not installed yet. Run option [1] to install first." -ForegroundColor Yellow

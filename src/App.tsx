@@ -31,6 +31,7 @@ import {
   saveStoredJob,
   saveStoredPreset,
 } from './storage/indexedDb';
+import { recordClientRunLog } from './utils/runLogClient';
 import type {
   CutBenchSettings,
   DryRunJobRecord,
@@ -176,6 +177,31 @@ export default function App() {
     await saveStoredJob(record);
     setJobs((prev) => [record, ...prev.slice(0, 29)]);
     setActiveJobId(record.id);
+
+    void recordClientRunLog({
+      category: 'dry_run',
+      level: record.status === 'completed' ? 'info' : 'warn',
+      mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_10gb',
+      dry_run: settings.dryRunOnly,
+      provider_mode: settings.providerMode,
+      runOutcome: record.status === 'completed' ? 'completed' : 'blocked',
+      tokensIn: record.tokens_in,
+      tokensOut: record.tokens_out,
+      summary: `Dry run (${record.status}) for ${record.source_name} (${formatBytes(record.source_size_bytes)}).`,
+      details: {
+        job_id: record.id,
+        source_size_bytes: record.source_size_bytes,
+        peak_heap_mb: record.peak_heap_mb,
+        naive_heap_mb: record.naive_heap_mb,
+        stream_slice_count: record.stream_slice_count,
+        crosses_uint32_boundary: record.crosses_uint32_boundary,
+        candidates_selected: record.candidates.filter((c) => c.status === 'selected').length,
+        candidates_total: record.candidates.length,
+        invariants_passed: record.invariants.filter((i) => i.passed).length,
+        invariants_total: record.invariants.length,
+        fallback_reason: record.narrative_fallback_reason,
+      },
+    });
   }
 
   async function executeAllSixMatrix(overrideTestMode?: boolean) {
@@ -202,6 +228,28 @@ export default function App() {
       setJobs((prev) => [bestCompleted, ...prev.slice(0, 29)]);
       setActiveJobId(bestCompleted.id);
     }
+
+    void recordClientRunLog({
+      category: 'matrix_run',
+      level: 'info',
+      mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_10gb',
+      dry_run: settings.dryRunOnly,
+      provider_mode: settings.providerMode,
+      runOutcome: 'completed',
+      tokensIn: 0,
+      tokensOut: 0,
+      summary: `Executed 6-case boundary matrix (${results.filter((r) => r.status === 'completed').length}/6 passed under ${effectiveTestMode ? '1 GB Test Mode' : '10 GB Full Mode'}).`,
+      details: {
+        cases: results.map((r) => ({
+          source: r.source_name,
+          size_bytes: r.source_size_bytes,
+          status: r.status,
+          peak_heap_mb: r.peak_heap_mb,
+          slices: r.stream_slice_count,
+          selected_candidates: r.candidates.filter((c) => c.status === 'selected').length,
+        })),
+      },
+    });
   }
 
   async function handleDisableTestModeAndRun(profile: VirtualFileProfile) {
@@ -227,6 +275,25 @@ export default function App() {
     setJobs((prev) => [record, ...prev.slice(0, 29)]);
     setActiveJobId(record.id);
     setActiveTab('workspace');
+
+    void recordClientRunLog({
+      category: 'local_file_probe',
+      level: 'info',
+      mode: settings.isTestMode ? 'test_mode_1gb' : 'full_mode_10gb',
+      dry_run: settings.dryRunOnly,
+      provider_mode: settings.providerMode,
+      runOutcome: 'completed',
+      summary: `Probed real local video file ${file.name} (${formatBytes(file.size)}) with ${probed.firstSliceBytesRead} B header slice.`,
+      details: {
+        job_id: record.id,
+        file_name: file.name,
+        file_size_bytes: file.size,
+        duration_sec: probed.descriptor.durationSec,
+        resolution: `${probed.descriptor.width}x${probed.descriptor.height}`,
+        header_slice_bytes_read: probed.firstSliceBytesRead,
+        peak_heap_mb: record.peak_heap_mb,
+      },
+    });
   }
 
   async function handleUpdateJob(updated: DryRunJobRecord) {

@@ -57,10 +57,16 @@ Click **Settings** in the top-right bar:
 - **Custom Mode (Base URL + API Key):** Available in **Full Mode (10 GB)**. Pick a quick preset (`Ollama Local`, `LM Studio Local`, `Groq`, `OpenRouter`) or enter any OpenAI-compatible Base URL, Model ID, and optional session-only API key.
 - **Server Gemini API:** Uses `GEMINI_API_KEY` from your server `.env` file when Dry Run Only is disabled.
 
+### 6. Debugging & Run History (`run-log.json`)
+Whenever Personal Auto Editor runs (or when you use the Windows PowerShell installer), it automatically creates or updates **`run-log.json`** right inside the folder the program is running from:
+- Captures server startup, active mode (`1 GB Test Mode` vs. `10 GB Full Mode`), dry-run invariant checks, local file probes, live Custom Provider / Server Gemini request latency, token usage, and full error diagnostics.
+- **API keys and secrets are automatically redacted** before writing to disk.
+- You can inspect `run-log.json` directly in the folder, or open **Settings -> JSON Run Log** in the browser UI to download or reset it.
+
 ---
 
 ## Troubleshooting
 
 - **PowerShell says running scripts is disabled:** Double-click `Setup-PersonalAutoEditor.bat`, or run `powershell -ExecutionPolicy Bypass -File .\Install-PersonalAutoEditor.ps1`.
 - **Port 3000 is already in use:** Close any other local dev server or set `PORT=3001` in `C:\Program Files\Personal Auto Editor\.env`.
-- **Reset saved runs:** Open **Settings** in the web UI and click **Clear Jobs** to clear IndexedDB.
+- **Reset saved runs:** Open **Settings** in the web UI and click **Clear Jobs** to clear IndexedDB, or **Reset Log** to clear `run-log.json`.
