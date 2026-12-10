@@ -1,0 +1,66 @@
+# Personal Auto Editor
+
+Automated game clip highlight studio built for **1 GB Test Mode**, **10 GB Full Mode** streaming safety, **zero-token dry-run verification**, and **Custom AI Provider** support (local Ollama / LM Studio or OpenAI-compatible cloud endpoints).
+
+Designed to run cleanly on **Windows (`localhost:3000`)** without needing GitHub Actions build minutes.
+
+---
+
+## Windows Installation (No GitHub Actions Required)
+
+1. Download or clone this repository to your Windows PC.
+2. Double-click **`Setup-PersonalAutoEditor.bat`** (recommended), or right-click **`Install-PersonalAutoEditor.ps1`** and choose **Run with PowerShell**.
+3. Approve the Windows Administrator (UAC) prompt.
+4. Use the interactive installer menu:
+   - **`[1] Install / Update`** — Installs Personal Auto Editor to `C:\Program Files\Personal Auto Editor`, installs a pre-built `.exe` binary if present (or builds the local Node.js/React app directly on your PC), creates Start Menu & Desktop shortcuts, and registers the app in Windows Installed Apps.
+   - **`[2] Launch App`** — Starts the local server on `http://localhost:3000` and opens it in your default browser.
+   - **`[3] Uninstall`** — Cleanly stops the app and removes program files, shortcuts, and Windows Uninstall registry entries.
+   - **`[4] Help & Instructions`** — Displays this `README.md` guide directly inside the PowerShell window.
+   - **`[5] Check Prerequisites`** — Verifies Node.js, npm, FFmpeg, and AMD/GPU video capabilities.
+
+### Prerequisites (For Source / Local Node Build)
+- **Windows 10 or Windows 11** (64-bit)
+- **Node.js 18+** (includes `npm`) — required if building from source rather than installing a standalone `.exe` binary
+- **Optional:** `ffmpeg.exe` on `PATH` (for future native AMD `d3d11va` + `h264_amf` clipping)
+- **Optional:** Ollama or LM Studio running locally (Vulkan backend recommended on AMD GPUs)
+
+---
+
+## How to Use Personal Auto Editor
+
+### 1. Choose Your Mode (1 GB Test Mode vs. 10 GB Full Mode)
+Use the segmented toggle in the workspace toolbar (or **Settings**):
+- **Test Mode (1 GB):** Caps video selection at **1 GB** and limits analysis to the top **5 candidates**. Ideal for quick testing while protecting tokens and memory.
+- **Full Mode (10 GB):** Unlocks **10 GB** streaming support, up to **25 candidates**, **Custom Mode (Base URL + API Key)**, multimodal keyframes, and **Batch Cutlist Export**.
+
+### 2. Verify Large-File Safety in the Dry Run Lab
+Open **Dry Run Lab** (the default screen):
+- Select any of the **6 built-in virtual profiles** (`720 MB`, `1.00 GB`, `3.40 GB`, `6.00 GB`, `10.00 GB`, `10.80 GB`) or switch to **Custom Size** (`0.1 GB` – `12.0 GB`).
+- Click **Run Dry Run** (or **Run All 6 Cases**) to verify 64-bit byte offsets, 4 MB sliding-window memory budgets (`<= 128 MB` peak heap), `WORKERFS` clip output ceilings, and candidate caps—with **0 files read and 0 API tokens spent**.
+- If you test a file between `1 GB` and `10 GB` while Test Mode is active, click **Disable Test Mode & Run** in the amber banner to unlock Full Mode immediately.
+
+### 3. Inspect Timelines, Probe Local Video, & Export Cutlists
+Open **Job Workspace**:
+- Click any highlight marker on the loudness spike timeline to inspect `hook_strength`, `payoff_strength`, `reaction_strength`, transcript segments, and generated clip titles.
+- Click **Probe Local Video** to preview an actual `.mp4`, `.mkv`, or `.webm` file locally via `URL.createObjectURL` (only a 64 KB header slice is read; the video is never uploaded).
+- Click **Export Single** (or **Batch Export** in Full Mode) to download a JSON cutlist manifest.
+
+### 4. Customize Presets
+Open **Presets** to tune `Default / Generic`, `FPS Clutch / Ranked`, or `Co-op Chaos / Funny Moments`:
+- Adjust scoring weights, signal weights, high-value trigger keywords, and fallback `title_templates`.
+- Changes persist locally in browser **IndexedDB** and immediately apply to your next run.
+
+### 5. Configure AI Providers (Settings)
+Click **Settings** in the top-right bar:
+- **Dry Run Only Lock (Default ON):** Guarantees 0 outbound AI calls and 0 token usage.
+- **Dry Run Simulator / Offline Heuristic Fallback:** Zero-token scoring and template title generation.
+- **Custom Mode (Base URL + API Key):** Available in **Full Mode (10 GB)**. Pick a quick preset (`Ollama Local`, `LM Studio Local`, `Groq`, `OpenRouter`) or enter any OpenAI-compatible Base URL, Model ID, and optional session-only API key.
+- **Server Gemini API:** Uses `GEMINI_API_KEY` from your server `.env` file when Dry Run Only is disabled.
+
+---
+
+## Troubleshooting
+
+- **PowerShell says running scripts is disabled:** Double-click `Setup-PersonalAutoEditor.bat`, or run `powershell -ExecutionPolicy Bypass -File .\Install-PersonalAutoEditor.ps1`.
+- **Port 3000 is already in use:** Close any other local dev server or set `PORT=3001` in `C:\Program Files\Personal Auto Editor\.env`.
+- **Reset saved runs:** Open **Settings** in the web UI and click **Clear Jobs** to clear IndexedDB.

@@ -129,6 +129,37 @@ export function ArchitectureMatrix() {
           </table>
         </div>
       </section>
+
+      <section className="rounded-lg border border-slate-800 bg-[#111827] p-6 space-y-4">
+        <div className="border-b border-slate-800 pb-4">
+          <h2 className="text-base font-semibold text-slate-100">
+            Local Windows Installer (Zero GitHub Actions Cost)
+          </h2>
+          <p className="mt-1 text-xs text-slate-400">
+            Packaged directly in the repository root so you can install, launch, uninstall, and read usage instructions locally on Windows with Administrator UAC elevation.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3 text-xs">
+          <div className="space-y-1">
+            <div className="font-mono text-slate-100 font-medium">Install-PersonalAutoEditor.ps1</div>
+            <p className="text-slate-400 leading-relaxed">
+              Self-elevates to Admin, installs a pre-built .exe binary if present (or builds locally via Node/npm), creates Desktop/Start Menu shortcuts, and registers Windows Uninstall entries.
+            </p>
+          </div>
+          <div className="space-y-1">
+            <div className="font-mono text-slate-100 font-medium">Setup-PersonalAutoEditor.bat</div>
+            <p className="text-slate-400 leading-relaxed">
+              Double-click Windows launcher that bypasses PowerShell execution policy and opens the interactive Install, Launch, Uninstall, and Help menu.
+            </p>
+          </div>
+          <div className="space-y-1">
+            <div className="font-mono text-slate-100 font-medium">README.md</div>
+            <p className="text-slate-400 leading-relaxed">
+              Bundled usage guide automatically formatted and paginated on screen when you choose Help &amp; Usage Instructions from the installer menu.
+            </p>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }
