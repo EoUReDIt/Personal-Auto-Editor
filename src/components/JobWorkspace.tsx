@@ -13,6 +13,11 @@ import {
   Layers,
   Save,
   Upload,
+  ArrowUp,
+  ArrowDown,
+  ChevronDown,
+  ChevronUp,
+  Sliders,
 } from 'lucide-react';
 import {
   evaluateFileSizeGate,
@@ -25,16 +30,36 @@ import { getFramingTemplate, triggerBlobDownload, type VideoExportOptions } from
 import {
   computeTotalDuration,
   fitCandidatesToTarget,
+  resolveCandidateOverlaps,
 } from '../engine/highlightPolicy';
 import { refineCandidateEdgesFromFile } from '../engine/edgeSnapping';
+import {
+  detectBrowserGpuSummary,
+  extractCandidateKeyframes,
+  type ExtractedVisionKeyframe,
+} from '../engine/keyframeExtractor';
 import { generateEditSeedPool, type EditSeedId } from '../engine/seedPoolGenerator';
+import {
+  applyAiOrganizationToCandidates,
+  type ParsedClipContentItem,
+} from '../engine/aiResponseParser';
+import { runClusterDirector } from '../engine/clusterDirector';
+import {
+  analyzeDialogueMetrics,
+  extractCandidateDialogueWavSlices,
+  sanitizeCaptionText,
+} from '../engine/dialogueCaptionEngine';
 import { recordClientRunLog } from '../utils/runLogClient';
 import { VideoExportStudio } from './VideoExportStudio';
 import type {
   ClipCandidate,
+  ClipContent,
   CutBenchSettings,
+  DirectorPlanSummary,
   DryRunJobRecord,
+  EditorPersona,
   PresetConfig,
+  TranscriptSegment,
 } from '../types/cutbench';
 
 interface JobWorkspaceProps {
@@ -42,10 +67,21 @@ interface JobWorkspaceProps {
   sourceFile: File | null;
   sourcePreviewUrl: string | null;
   settings: CutBenchSettings;
+  presets: PresetConfig[];
   activePreset: PresetConfig;
+  editorPersonas: EditorPersona[];
+  activePersona: EditorPersona;
   customApiKey: string;
-  onRunRealFileDryRun: (file: File, overrideTestMode?: boolean) => Promise<string | null>;
-  onReanalyzeWithPreset: () => Promise<void>;
+  onSelectPersona: (personaId: string) => void;
+  onSavePersona: (persona: EditorPersona) => void;
+  onCreatePersona: (name: string, systemPrompt: string, tagline?: string) => void;
+  onDeletePersona: (personaId: string) => void;
+  onResetPersona: (personaId: string) => void;
+  onRunRealFileDryRun: (
+    file: File,
+    overrideTestMode?: boolean
+  ) => Promise<{ objectUrl: string | null; codecWarning?: string; realAudioCandidates?: number }>;
+  onReanalyzeWithPreset: (presetNameOverride?: string) => Promise<void>;
   onDisableTestMode: () => void;
   onUpdateJob: (job: DryRunJobRecord) => void;
   onSwitchToLab: () => void;
@@ -56,8 +92,16 @@ export function JobWorkspace({
   sourceFile,
   sourcePreviewUrl,
   settings,
+  presets,
   activePreset,
+  editorPersonas,
+  activePersona,
   customApiKey,
+  onSelectPersona,
+  onSavePersona,
+  onCreatePersona,
+  onDeletePersona,
+  onResetPersona,
   onRunRealFileDryRun,
   onReanalyzeWithPreset,
   onDisableTestMode,
@@ -68,8 +112,10 @@ export function JobWorkspace({
   const sessionInputRef = useRef<HTMLInputElement | null>(null);
   const playerVideoRef = useRef<HTMLVideoElement | null>(null);
   const exportStudioRef = useRef<HTMLDivElement | null>(null);
+  const manualSectionRef = useRef<HTMLDivElement | null>(null);
   const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
-  const [filterMode, setFilterMode] = useState<'all' | 'selected' | 'capped'>('selected');
+  const [filterMode, setFilterMode] = useState<'all' | 'selected' | 'capped'>('all');
+  const [manualOverrideOpen, setManualOverrideOpen] = useState<boolean>(false);
   const [fileGateWarning, setFileGateWarning] = useState<{
     file: File;
     message: string;
@@ -77,19 +123,43 @@ export function JobWorkspace({
   } | null>(null);
   const [liveStatus, setLiveStatus] = useState<string | null>(null);
   const [liveError, setLiveError] = useState<string | null>(null);
+  const [codecWarning, setCodecWarning] = useState<string | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const [isRunningLiveAi, setIsRunningLiveAi] = useState<boolean>(false);
   const [isSnappingEdges, setIsSnappingEdges] = useState<boolean>(false);
   const [targetDurationSec, setTargetDurationSec] = useState<number>(
-    job?.session_state?.targetDurationSec ?? 90
+    job?.session_state?.targetDurationSec ?? 75
   );
 
   const limits = useMemo(() => getFeatureLimits(settings.isTestMode), [settings.isTestMode]);
+
+  // Compute live Automated Cluster Director summary (falls back to deterministic computation for legacy saved jobs)
+  const effectiveDirectorPlan: DirectorPlanSummary | null = useMemo(() => {
+    if (!job || job.candidates.length === 0) return null;
+    if (job.session_state?.directorPlan) return job.session_state.directorPlan;
+    return runClusterDirector({
+      candidates: job.candidates,
+      sourceName: job.source_name,
+      sourceDurationSec: job.source_duration_sec,
+      preset: activePreset,
+      targetDurationSec: job.session_state?.targetDurationSec,
+      selectionMode: 'auto_cluster',
+    }).plan;
+  }, [job, activePreset]);
+
+  // Build a timing fingerprint so manual trims & visual/speech snaps never go stale in the Seed Pool
+  const candidateTimingSignature = useMemo(() => {
+    if (!job) return '';
+    return job.candidates
+      .map((c) => `${c.id}:${c.start_sec}-${c.end_sec}:${c.status}`)
+      .join('|');
+  }, [job?.candidates]);
 
   // 4-Seed Variation Pool (0 extra AI cost, deduplicated at similarity > 0.88)
   const seedVariations = useMemo(() => {
     if (!job || job.candidates.length === 0) return [];
     return generateEditSeedPool(job.candidates, job.source_duration_sec);
-  }, [job?.id, job?.source_duration_sec, job?.candidates.length]);
+  }, [job?.id, job?.source_duration_sec, candidateTimingSignature]);
 
   const activeSeedId: EditSeedId = job?.session_state?.activeSeedId ?? 'balanced';
 
@@ -155,8 +225,13 @@ export function JobWorkspace({
     }
 
     try {
-      await onRunRealFileDryRun(file, effectiveTestMode);
-      setLiveStatus(`Loaded "${file.name}" (${formatBytes(file.size)}) for real video cutting & export.`);
+      const result = await onRunRealFileDryRun(file, effectiveTestMode);
+      setCodecWarning(result.codecWarning ?? null);
+      setLiveStatus(
+        result.realAudioCandidates && result.realAudioCandidates > 0
+          ? `Loaded "${file.name}" (${formatBytes(file.size)}) and scanned ${result.realAudioCandidates} highlight candidates from real audio energy.`
+          : `Loaded "${file.name}" (${formatBytes(file.size)}) for real video cutting & export.`
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to probe selected file.';
       setLiveError(msg);
@@ -183,7 +258,7 @@ export function JobWorkspace({
   function handleUpdateCandidateTiming(candidateId: string, startSec: number, endSec: number) {
     if (!job) return;
     const durationSec = Math.max(1, endSec - startSec);
-    const updatedCandidates = job.candidates.map((cand) => {
+    const edited = job.candidates.map((cand) => {
       if (cand.id !== candidateId) return cand;
       return {
         ...cand,
@@ -197,10 +272,126 @@ export function JobWorkspace({
         ),
       };
     });
+    // Guarantee manual start/end edits never create overlapping selected cuts
+    const resolvedSelected = resolveCandidateOverlaps(
+      edited.filter((c) => c.status === 'selected'),
+      job.source_duration_sec
+    );
+    const resolvedMap = new Map(resolvedSelected.map((c) => [c.id, c]));
+    const updatedCandidates = edited.map((c) => {
+      const clean = resolvedMap.get(c.id);
+      if (!clean) return c;
+      return {
+        ...clean,
+        estimated_clip_bytes: estimateClipBytes(
+          job.source_size_bytes,
+          job.source_duration_sec,
+          clean.duration_sec
+        ),
+      };
+    });
     onUpdateJob({
       ...job,
       candidates: updatedCandidates,
     });
+  }
+
+  function handleToggleCandidateIncluded(candidateId: string) {
+    if (!job) return;
+    const selectedCount = job.candidates.filter((c) => c.status === 'selected').length;
+    const target = job.candidates.find((c) => c.id === candidateId);
+    if (!target) return;
+    if (target.status === 'selected' && selectedCount <= 1) {
+      setLiveError('At least 1 highlight clip must stay included in the Final Cut.');
+      return;
+    }
+    setLiveError(null);
+    const nextStatus = target.status === 'selected' ? 'capped_by_test_mode' : 'selected';
+    const updated = job.candidates.map((c) =>
+      c.id === candidateId ? { ...c, status: nextStatus as ClipCandidate['status'] } : c
+    );
+    // Keep selected clips grouped first in their current sequence
+    const nextSelected = updated.filter((c) => c.status === 'selected');
+    const nextExcluded = updated.filter((c) => c.status !== 'selected');
+    onUpdateJob({
+      ...job,
+      candidates: [...nextSelected, ...nextExcluded],
+      session_state: {
+        ...(job.session_state ?? {}),
+        manualOverrideActive: true,
+        directorPlan: effectiveDirectorPlan
+          ? {
+              ...effectiveDirectorPlan,
+              selectedCount: nextSelected.length,
+              actualDurationSec: computeTotalDuration(nextSelected),
+              selectionMode: 'manual_override',
+            }
+          : undefined,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+  }
+
+  function handleMoveCandidateOrder(candidateId: string, direction: -1 | 1) {
+    if (!job) return;
+    const selected = job.candidates.filter((c) => c.status === 'selected');
+    const excluded = job.candidates.filter((c) => c.status !== 'selected');
+    const idx = selected.findIndex((c) => c.id === candidateId);
+    const targetIdx = idx + direction;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= selected.length) return;
+    const reordered = [...selected];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(targetIdx, 0, moved);
+    onUpdateJob({
+      ...job,
+      candidates: [...reordered, ...excluded],
+      session_state: {
+        ...(job.session_state ?? {}),
+        manualOverrideActive: true,
+        directorPlan: effectiveDirectorPlan
+          ? {
+              ...effectiveDirectorPlan,
+              selectionMode: 'manual_override',
+            }
+          : undefined,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+  }
+
+  function handleAutoCutAgain(resetToTopPick: boolean = false) {
+    if (!job || job.candidates.length === 0) return;
+    setLiveError(null);
+    const currentPick = job.session_state?.directorPlan?.pickIndex ?? 0;
+    const nextOffset = resetToTopPick ? 0 : currentPick + 1;
+    const directed = runClusterDirector({
+      candidates: job.candidates,
+      sourceName: job.source_name,
+      sourceDurationSec: job.source_duration_sec,
+      preset: activePreset,
+      targetDurationSec,
+      pickOffset: nextOffset,
+      selectionMode: 'auto_cluster',
+    });
+
+    onUpdateJob({
+      ...job,
+      candidates: directed.candidates,
+      session_state: {
+        ...(job.session_state ?? {}),
+        activeSeedId: directed.plan.winningSeedId,
+        targetDurationSec: directed.plan.targetDurationSec,
+        directorPlan: directed.plan,
+        manualOverrideActive: false,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    if (directed.selectedCandidates[0]) {
+      setSelectedCandidateId(directed.selectedCandidates[0].id);
+    }
+    setLiveStatus(
+      `Automated Cluster Pick #${directed.plan.pickIndex + 1}/${directed.plan.totalPicks}: ${directed.plan.winningTitle} (Grade ${directed.plan.overallGrade}/100 · ${directed.plan.selectedCount} cuts · ${directed.plan.actualDurationSec}s${directed.plan.mergedBurstCount > 0 ? ` · ${directed.plan.mergedBurstCount} burst merged` : ''}).`
+    );
   }
 
   function handleExportCutlist(batch: boolean) {
@@ -411,13 +602,124 @@ export function JobWorkspace({
     }
   }
 
-  async function handleRunLiveServerAnalysis() {
-    if (!job) return;
+  async function handleRunLiveServerAnalysis(promptOverride?: {
+    personaId?: string;
+    personaName?: string;
+    systemPrompt?: string;
+  }): Promise<{
+    selectedCandidates: ClipCandidate[];
+    clipContent: ClipContent[];
+    transcriptSegments: TranscriptSegment[];
+    plan: DirectorPlanSummary;
+  } | null> {
+    if (!job) return null;
+    const effectivePersonaId = promptOverride?.personaId ?? activePersona.id;
+    const effectivePersonaName = promptOverride?.personaName ?? activePersona.name;
+    const effectivePersonaPrompt = promptOverride?.systemPrompt ?? activePersona.systemPrompt;
     setLiveError(null);
     setLiveStatus(null);
     setIsRunningLiveAi(true);
     try {
-      const selected = job.candidates.filter((c) => c.status === 'selected');
+      const afkWins = job.session_state?.afkWindows ?? [];
+      const afkTotalSec = afkWins.reduce((sum, w) => sum + w.duration_sec, 0);
+
+      // Pre-cluster all candidates locally so AI receives structured signature clusters & grades
+      const preCluster = runClusterDirector({
+        candidates: job.candidates,
+        sourceName: job.source_name,
+        sourceDurationSec: job.source_duration_sec,
+        preset: activePreset,
+        targetDurationSec,
+        pickOffset: job.session_state?.directorPlan?.pickIndex ?? 0,
+        selectionMode: 'auto_cluster',
+        afkWindowsCount: afkWins.length,
+        afkSecondsFiltered: afkTotalSec,
+      });
+
+      let candidatesForAi = preCluster.candidates.slice(
+        0,
+        Math.max(limits.maxCandidatesToAnalyze, 16)
+      );
+
+      // Step 1: Real Dialogue Analyzer (Gemini 3.5 Transcribe on compact 16kHz mono WAV highlight slices)
+      let updatedTranscripts: TranscriptSegment[] = job.transcript_segments.filter((seg) =>
+        Boolean(sanitizeCaptionText(seg.text))
+      );
+      let dialogueTranscribedCount = 0;
+
+      if (
+        !settings.dryRunOnly &&
+        settings.providerMode === 'server_gemini' &&
+        sourceFile
+      ) {
+        try {
+          setLiveStatus('Dialogue Analyzer: extracting compact 16kHz highlight speech slices...');
+          const wavSlices = await extractCandidateDialogueWavSlices({
+            sourceFile,
+            candidates: candidatesForAi.filter((c) => (c.afk_score ?? 0) < 0.72),
+            maxCandidates: 6,
+            maxSecPerCandidate: 18,
+          });
+          if (wavSlices.length > 0) {
+            setLiveStatus(
+              `Dialogue Analyzer: transcribing real speech across ${wavSlices.length} clips (Gemini 3.5 Transcribe)...`
+            );
+            const trRes = await fetch('/api/transcribe-dialogue', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                providerMode: settings.providerMode,
+                dryRun: settings.dryRunOnly,
+                slices: wavSlices,
+              }),
+            });
+            if (trRes.ok) {
+              const trData = (await trRes.json()) as {
+                transcripts?: Array<{
+                  candidate_id: string;
+                  start_sec: number;
+                  end_sec: number;
+                  text: string;
+                }>;
+              };
+              const list = Array.isArray(trData.transcripts) ? trData.transcripts : [];
+              const trByCand = new Map(list.map((t) => [t.candidate_id, t]));
+              dialogueTranscribedCount = list.length;
+
+              if (list.length > 0) {
+                updatedTranscripts = list.map((t, idx) => ({
+                  id: `${job.id}_dialogue_${idx + 1}`,
+                  job_id: job.id,
+                  seq: idx + 1,
+                  start_sec: t.start_sec,
+                  end_sec: t.end_sec,
+                  text: t.text,
+                  confidence: 0.96,
+                }));
+
+                candidatesForAi = candidatesForAi.map((c) => {
+                  const tr = trByCand.get(c.id);
+                  if (!tr) return c;
+                  const metrics = analyzeDialogueMetrics(
+                    tr.text,
+                    c.duration_sec,
+                    activePreset.keyword_lists.high_value
+                  );
+                  return {
+                    ...c,
+                    dialogue_density: metrics.dialogueDensity,
+                    dialogue_hook_score: metrics.dialogueHookScore,
+                    spoken_excerpt: metrics.cleanExcerpt,
+                  };
+                });
+              }
+            }
+          }
+        } catch {
+          // Non-fatal: continue seamlessly to vision + cluster grading
+        }
+      }
+
       // ISS-005: Feed real decoded audio excitement peaks (or loudness profile spikes) into AI prompt
       const audioExcitementPeaks =
         job.session_state?.audioExcitementPeaks &&
@@ -431,6 +733,24 @@ export function JobWorkspace({
                 relativeSpikeDb: Number((b.rmsDb + 20).toFixed(1)),
               }));
 
+      // Step 2: Extract compact 384px JPEG keyframes via GPU decode so AI writes scene-accurate captions (zero raw upload)
+      let keyframes: ExtractedVisionKeyframe[] = [];
+      const gpuInfo = detectBrowserGpuSummary();
+      if (
+        !settings.dryRunOnly &&
+        (settings.providerMode === 'server_gemini' || settings.providerMode === 'custom_provider') &&
+        sourceFile
+      ) {
+        setLiveStatus('Extracting compact GPU keyframes (384px JPEG) for scene-aware AI captions & clustering...');
+        keyframes = await extractCandidateKeyframes({
+          sourceFile,
+          candidates: candidatesForAi.filter((c) => (c.afk_score ?? 0) < 0.72).slice(0, 6),
+          maxFramesTotal: 8,
+          targetWidth: 384,
+          jpegQuality: 0.62,
+        });
+      }
+
       const res = await fetch('/api/analyze-candidates', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -440,6 +760,9 @@ export function JobWorkspace({
           providerMode: settings.providerMode,
           sourceSizeBytes: job.source_size_bytes,
           presetName: activePreset.name,
+          personaId: effectivePersonaId,
+          personaName: effectivePersonaName,
+          customSystemPrompt: effectivePersonaPrompt,
           narrativePromptStyle: activePreset.ai_settings.narrative_prompt_style,
           titleTemplates: activePreset.title_templates,
           cuttingRules: activePreset.cutting_rules,
@@ -447,7 +770,23 @@ export function JobWorkspace({
           framingGuidance: getFramingTemplate(
             activePreset.cutting_rules.recommended_framing_template
           ).aiCropGuidance,
+          clusterSummary: preCluster.plan.clusters.map((cl) => ({
+            clusterId: cl.clusterId,
+            label: cl.label,
+            memberCount: cl.memberCount,
+            avgGrade: cl.avgGrade,
+            peakLoudnessDb: cl.peakLoudnessDb,
+          })),
           audioExcitementPeaks,
+          keyframes: keyframes.map((kf) => ({
+            candidate_id: kf.candidate_id,
+            timestamp_sec: kf.timestamp_sec,
+            dataUrl: kf.dataUrl,
+          })),
+          gpuSummary: {
+            renderer: gpuInfo.renderer,
+            webCodecsVideoEncoder: gpuInfo.webCodecsVideoEncoder,
+          },
           customEndpoint:
             settings.providerMode === 'custom_provider'
               ? {
@@ -456,13 +795,23 @@ export function JobWorkspace({
                   apiKey: customApiKey,
                 }
               : undefined,
-          candidates: selected.map((c) => ({
+          candidates: candidatesForAi.map((c) => ({
             id: c.id,
             start_sec: c.start_sec,
             end_sec: c.end_sec,
             heuristic_score: c.heuristic_score,
             loudness_db: c.loudness_db,
             face_presence_ratio: c.face_presence_ratio,
+            cluster_id: c.cluster_id,
+            cluster_label: c.cluster_label,
+            signature_grade: c.signature_grade,
+            afk_score: c.afk_score,
+            visual_motion_score: c.visual_motion_score,
+            repetition_score: c.repetition_score,
+            scene_group_id: c.scene_group_id,
+            dialogue_density: c.dialogue_density,
+            dialogue_hook_score: c.dialogue_hook_score,
+            spoken_excerpt: c.spoken_excerpt,
           })),
         }),
       });
@@ -472,52 +821,87 @@ export function JobWorkspace({
         throw new Error(data.error || `Server returned HTTP ${res.status}`);
       }
 
-      const incomingTitles = Array.isArray(data.clip_content) ? data.clip_content : [];
-      const cropHintByCandidate = new Map<
-        string,
-        {
-          cropPosition?: 'top' | 'center' | 'bottom';
-          horizontalPosition?: 'left' | 'center' | 'right';
-        }
-      >();
-      incomingTitles.forEach(
-        (item: {
-          candidate_id: string;
-          cropPosition?: 'top' | 'center' | 'bottom';
-          horizontalPosition?: 'left' | 'center' | 'right';
-        }) => {
-          if (item.cropPosition || item.horizontalPosition) {
-            cropHintByCandidate.set(item.candidate_id, {
-              cropPosition: item.cropPosition,
-              horizontalPosition: item.horizontalPosition,
-            });
-          }
-        }
+      const incomingTitles: Array<ParsedClipContentItem & { generator?: string }> = Array.isArray(
+        data.clip_content
+      )
+        ? data.clip_content
+        : [];
+
+      // Merge any dialogue-enriched fields back onto the full candidate pool before AI organization
+      const dialogueEnrichedMap = new Map(candidatesForAi.map((c) => [c.id, c]));
+      const mergedPool = preCluster.candidates.map((c) => dialogueEnrichedMap.get(c.id) ?? c);
+
+      // Apply AI ranking, recut start/end times, and crop hints onto the clustered candidate pool
+      const aiEnriched = applyAiOrganizationToCandidates(
+        mergedPool,
+        incomingTitles,
+        job.source_duration_sec
       );
 
-      const updatedCandidates = job.candidates.map((cand) => {
-        const hint = cropHintByCandidate.get(cand.id);
-        if (!hint) return cand;
-        return {
-          ...cand,
-          crop_position: hint.cropPosition ?? cand.crop_position,
-          horizontal_position: hint.horizontalPosition ?? cand.horizontal_position,
-        };
+      // Run Automated Cluster Director with AI grades, dialogue, AFK/repetition filtering, seed & transitions
+      const directed = runClusterDirector({
+        candidates: aiEnriched,
+        sourceName: job.source_name,
+        sourceDurationSec: job.source_duration_sec,
+        preset: activePreset,
+        targetDurationSec,
+        pickOffset: 0,
+        aiIntroTitle: typeof data.introTitle === 'string' ? data.introTitle : undefined,
+        aiOutroTitle: typeof data.outroTitle === 'string' ? data.outroTitle : undefined,
+        aiRecommendedSeed: data.recommendedSeed,
+        aiRecommendedTransition: data.recommendedTransition,
+        selectionMode: settings.dryRunOnly ? 'auto_cluster' : 'ai_cluster',
+        afkWindowsCount: afkWins.length,
+        afkSecondsFiltered: afkTotalSec,
+        personaId: typeof data.personaId === 'string' ? data.personaId : effectivePersonaId,
+        personaName: typeof data.personaName === 'string' ? data.personaName : effectivePersonaName,
+        directorReport:
+          typeof data.directorReport === 'string' && data.directorReport.trim().length > 0
+            ? data.directorReport.trim()
+            : undefined,
       });
 
-      const updatedContent = [
-        ...job.clip_content.filter((c) => c.content_type !== 'title'),
-        ...incomingTitles.map(
-          (item: { candidate_id: string; text: string; generator: string }, i: number) => ({
-            id: `${job.id}_live_title_${i}`,
+      const updatedCandidates = directed.candidates.map((cand) => ({
+        ...cand,
+        estimated_clip_bytes: estimateClipBytes(
+          job.source_size_bytes,
+          job.source_duration_sec,
+          cand.duration_sec
+        ),
+      }));
+
+      // Save BOTH titles AND sanitized viewer-facing scene captions (never internal notes!)
+      const cleanAiCaptions: ClipContent[] = [];
+      incomingTitles.forEach((item, i: number) => {
+        const cleanCap = sanitizeCaptionText(item.caption);
+        if (cleanCap) {
+          cleanAiCaptions.push({
+            id: `${job.id}_live_cap_${i}`,
             candidate_id: item.candidate_id,
             job_id: job.id,
-            content_type: 'title' as const,
-            text: item.text,
-            generator: item.generator,
-          })
+            content_type: 'caption',
+            text: cleanCap,
+            generator: item.generator || 'ai-scene-caption',
+          });
+        }
+      });
+
+      const updatedContent: ClipContent[] = [
+        ...job.clip_content.filter(
+          (c) => c.content_type !== 'title' && c.content_type !== 'caption'
         ),
+        ...incomingTitles.map((item, i: number) => ({
+          id: `${job.id}_live_title_${i}`,
+          candidate_id: item.candidate_id,
+          job_id: job.id,
+          content_type: 'title' as const,
+          text: item.text,
+          generator: item.generator || 'ai-cluster-director',
+        })),
+        ...cleanAiCaptions,
       ];
+
+      const updatedSelected = updatedCandidates.filter((c) => c.status === 'selected');
 
       onUpdateJob({
         ...job,
@@ -527,15 +911,43 @@ export function JobWorkspace({
         tokens_out: data.tokens?.output ?? 0,
         candidates: updatedCandidates,
         clip_content: updatedContent,
+        transcript_segments: updatedTranscripts,
+        session_state: {
+          ...(job.session_state ?? {}),
+          activeSeedId: directed.plan.winningSeedId,
+          targetDurationSec: directed.plan.targetDurationSec,
+          directorPlan: directed.plan,
+          manualOverrideActive: false,
+          dialogueTranscribed:
+            dialogueTranscribedCount > 0 || job.session_state?.dialogueTranscribed,
+          aiRecommendedPreset: data.recommendedPreset ?? job.session_state?.aiRecommendedPreset,
+          aiRecommendedReason: data.recommendedReason ?? job.session_state?.aiRecommendedReason,
+          personaId: directed.plan.personaId ?? effectivePersonaId,
+          personaName: directed.plan.personaName ?? effectivePersonaName,
+          directorReport: directed.plan.directorReport ?? job.session_state?.directorReport,
+          updatedAt: new Date().toISOString(),
+        },
       });
+
+      if (updatedSelected[0]) {
+        setSelectedCandidateId(updatedSelected[0].id);
+      }
 
       setLiveStatus(
         settings.dryRunOnly
-          ? `Server dry-run endpoint verified (${data.candidatesAnalyzed} candidates · 0 tokens used).`
-          : `Live analysis completed (${data.candidatesAnalyzed} candidates · ${(data.tokens?.input ?? 0) + (data.tokens?.output ?? 0)} tokens${data.parseTier ? ` · ${data.parseTier}` : ''}).`
+          ? `${effectivePersonaName} reviewed & picked ${directed.plan.winningTitle} (${updatedSelected.length}/${data.candidatesAnalyzed} cuts · ${directed.plan.actualDurationSec}s · Grade ${directed.plan.overallGrade}/100 · 0 tokens).`
+          : `${effectivePersonaName} reviewed & built "${directed.plan.winningTitle}" (${updatedSelected.length} cuts · Grade ${directed.plan.overallGrade}/100${dialogueTranscribedCount > 0 ? ` · ${dialogueTranscribedCount} dialogue clips` : ''}${keyframes.length > 0 ? ` · ${keyframes.length} GPU keyframes` : ''}).`
       );
+
+      return {
+        selectedCandidates: updatedSelected,
+        clipContent: updatedContent,
+        transcriptSegments: updatedTranscripts,
+        plan: directed.plan,
+      };
     } catch (err) {
       setLiveError(err instanceof Error ? err.message : 'Request failed.');
+      return null;
     } finally {
       setIsRunningLiveAi(false);
     }
@@ -564,7 +976,26 @@ export function JobWorkspace({
   }
 
   return (
-    <div className="space-y-6">
+    <div
+      className={`space-y-6 rounded-lg transition-colors ${
+        isDraggingFile ? 'ring-2 ring-blue-500/80 ring-offset-4 ring-offset-[#0B0F17]' : ''
+      }`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!isDraggingFile) setIsDraggingFile(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDraggingFile(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDraggingFile(false);
+        const dropped = e.dataTransfer.files?.[0] ?? null;
+        if (dropped) {
+          void handleFileSelect(dropped);
+        }
+      }}
+    >
       {/* Optional Local File Gate Warning */}
       {fileGateWarning && (
         <div className="flex flex-col gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -587,6 +1018,13 @@ export function JobWorkspace({
               <span>Disable Test Mode &amp; Load</span>
             </button>
           )}
+        </div>
+      )}
+
+      {codecWarning && (
+        <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+          <AlertTriangle className="h-4 w-4 text-amber-400 mt-0.5 shrink-0" />
+          <span>{codecWarning}</span>
         </div>
       )}
 
@@ -645,17 +1083,27 @@ export function JobWorkspace({
 
           <button
             type="button"
-            onClick={handleRunLiveServerAnalysis}
+            onClick={() => handleAutoCutAgain(false)}
+            disabled={job.candidates.length === 0 || isRunningLiveAi}
+            className="inline-flex items-center gap-2 rounded-md border border-blue-500/45 bg-blue-500/15 px-3.5 py-2 text-xs font-semibold text-blue-100 hover:bg-blue-500/25 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RefreshCw className="h-3.5 w-3.5 text-blue-400" />
+            <span>Auto-Cut Again (Next Pick)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleRunLiveServerAnalysis()}
             disabled={isRunningLiveAi}
             className="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800/80 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Sparkles className="h-3.5 w-3.5 text-blue-400" />
             <span>
               {isRunningLiveAi
-                ? 'Running...'
+                ? 'Grading Clusters...'
                 : settings.dryRunOnly
-                ? 'Verify Server Dry Run (0 Tokens)'
-                : 'Run AI Provider Analysis'}
+                ? 'Re-Cluster Auto-Cut (0 Tokens)'
+                : 'AI Cluster Grade & Assemble'}
             </span>
           </button>
 
@@ -667,158 +1115,237 @@ export function JobWorkspace({
             className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Scissors className="h-3.5 w-3.5" />
-            <span>Cut &amp; Export Video</span>
+            <span>Export Final Cut</span>
           </button>
         </div>
       </div>
 
-      {/* Pipeline Refinement Bar: 4-Seed Variations, Target ±5% Guardrail, Shot/Speech Snapping & Session Save/Load */}
-      <section className="rounded-lg border border-slate-800 bg-[#111827] px-6 py-4 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Layers className="h-4 w-4 text-blue-400" />
-            <h3 className="text-sm font-semibold text-slate-100">
-              Edit Variations, Target-Length Guardrail (±5%) &amp; Edge Snapping
-            </h3>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              ref={sessionInputRef}
-              type="file"
-              accept="application/json,.json"
-              className="hidden"
-              onChange={(e) => {
-                void handleImportSessionProject(e.target.files?.[0] ?? null);
-                e.target.value = '';
-              }}
-            />
-            <button
-              type="button"
-              onClick={handleExportSessionProject}
-              className="inline-flex items-center gap-1.5 rounded border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700 cursor-pointer"
-            >
-              <Save className="h-3.5 w-3.5 text-blue-400" />
-              <span>Save Session</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => sessionInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700 cursor-pointer"
-            >
-              <Upload className="h-3.5 w-3.5 text-slate-300" />
-              <span>Load Session</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          {/* 4-Seed Variation Pool Switcher */}
-          <div className="lg:col-span-7 space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-300">
-                Edit Seed Pool ({seedVariations.length} unique · 0 extra AI calls)
-              </span>
-              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                Active total: {selectedTotalDurationSec}s
-              </span>
-            </div>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {seedVariations.map((seed) => {
-                const isActive = activeSeedId === seed.id;
-                return (
-                  <button
-                    key={seed.id}
-                    type="button"
-                    onClick={() => handleApplySeed(seed.id)}
-                    title={seed.description}
-                    className={`rounded-md border px-2.5 py-2 text-left transition-colors cursor-pointer ${
-                      isActive
-                        ? 'border-blue-500 bg-blue-500/15 text-slate-100'
-                        : 'border-slate-800 bg-[#0B0F17] text-slate-300 hover:border-slate-700'
-                    }`}
-                  >
-                    <div className="text-xs font-semibold truncate">{seed.label.replace(/^Seed \d+ · /, '')}</div>
-                    <div className="mt-0.5 font-mono text-[11px] text-slate-400 tabular-nums">
-                      {seed.candidates.length} cuts · {seed.totalDurationSec}s
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Target-Length Guardrail + Visual/Speech Edge Snapper */}
-          <div className="lg:col-span-5 flex flex-col justify-between gap-2.5 rounded-md border border-slate-800 bg-[#0B0F17] p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="text-xs font-medium text-slate-300">
-                Target Reel Length (±5%)
-              </label>
-              <div className="flex items-center gap-1.5">
-                <select
-                  value={targetDurationSec}
-                  onChange={(e) => setTargetDurationSec(Number(e.target.value))}
-                  className="rounded border border-slate-700 bg-[#111827] px-2 py-1 font-mono text-xs text-slate-100"
-                >
-                  <option value={30}>30s Short</option>
-                  <option value={60}>60s Reel</option>
-                  <option value={90}>90s Highlight</option>
-                  <option value={120}>120s Recap</option>
-                  <option value={180}>180s Mini-VOD</option>
-                </select>
-                <button
-                  type="button"
-                  onClick={() => handleFitTargetDuration(targetDurationSec)}
-                  className="rounded border border-blue-500/40 bg-blue-500/15 px-2.5 py-1 text-xs font-medium text-blue-100 hover:bg-blue-500/25 cursor-pointer"
-                >
-                  Fit ±5%
-                </button>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 pt-2">
-              <span className="text-[11px] text-slate-400">
-                Visual shot-cut → Speech-safe silence → ±5% rollback
-              </span>
-              <button
-                type="button"
-                disabled={!sourceFile || isSnappingEdges}
-                onClick={handleSnapCutEdges}
-                title={
-                  sourceFile
-                    ? 'Scan ±1.5s cut edges for hard visual cuts & speech silence gaps'
-                    : 'Load a real local video file to run shot & speech edge snapping'
-                }
-                className="inline-flex items-center gap-1.5 rounded bg-slate-800 border border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Wand2 className="h-3.5 w-3.5 text-blue-400" />
-                <span>{isSnappingEdges ? 'Snapping...' : 'Snap Edges'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Real Video Auto-Cutter & Aspect-Ratio Export Studio */}
+      {/* Primary Automated Cluster Auto-Cutter & GPU Video Export Studio */}
       <div ref={exportStudioRef}>
         <VideoExportStudio
           job={job}
           activeCandidate={activeCandidate}
+          directorPlan={effectiveDirectorPlan}
+          presets={presets}
           activePreset={activePreset}
+          editorPersonas={editorPersonas}
+          activePersona={activePersona}
           sourceFile={sourceFile}
           sourcePreviewUrl={sourcePreviewUrl}
           allowBatchExport={limits.allowBatchExport}
           maxFileSizeLabel={limits.maxFileSizeLabel}
           settings={settings}
+          onSelectPersona={onSelectPersona}
+          onSavePersona={onSavePersona}
+          onCreatePersona={onCreatePersona}
+          onDeletePersona={onDeletePersona}
+          onResetPersona={onResetPersona}
           onPickLocalFile={() => fileInputRef.current?.click()}
           onUpdateCandidateTiming={handleUpdateCandidateTiming}
           onPersistExportOptions={handlePersistExportOptions}
+          onApplyRecommendedPreset={(presetName) => {
+            void onReanalyzeWithPreset(presetName);
+            const label = presets.find((p) => p.name === presetName)?.display_name ?? presetName;
+            setLiveStatus(`Matched AI recommendation: applied "${label}" weights + Full-Frame Blur-Fit (no crop).`);
+          }}
+          onRunAiOrganize={handleRunLiveServerAnalysis}
+          onAutoCutAgain={() => handleAutoCutAgain(false)}
+          onReturnToAutoDirector={() => handleAutoCutAgain(true)}
+          onToggleManualOverride={() => {
+            setManualOverrideOpen((prev) => {
+              const next = !prev;
+              if (next) {
+                window.setTimeout(() => {
+                  manualSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }, 60);
+              }
+              return next;
+            });
+          }}
+          manualOverrideOpen={manualOverrideOpen}
+          isRunningAi={isRunningLiveAi}
           onExportCutlistJson={handleExportCutlist}
         />
       </div>
 
-      {/* Main Split: Player + Timeline on Left, Candidate Inspector on Right */}
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+      {/* Optional Alternative: Manual Candidate Selection, Seed Pool & Fine-Tuning Drawer */}
+      <div ref={manualSectionRef} className="rounded-lg border border-slate-800 bg-[#111827] overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4">
+          <button
+            type="button"
+            onClick={() => setManualOverrideOpen((v) => !v)}
+            className="flex items-center gap-2.5 text-left cursor-pointer group"
+          >
+            <Sliders className="h-4 w-4 text-slate-400 group-hover:text-blue-400" />
+            <div>
+              <div className="text-sm font-semibold text-slate-100">
+                Manual Candidate Selection &amp; Timeline Override (Optional Alternative)
+              </div>
+              <div className="text-xs text-slate-400">
+                {job.session_state?.manualOverrideActive
+                  ? `Manual override active · ${job.candidates.filter((c) => c.status === 'selected').length} of ${job.candidates.length} candidates hand-selected`
+                  : `Automated Cluster Director already chose ${job.candidates.filter((c) => c.status === 'selected').length} best clips from ${job.candidates.length} candidates — open only if you want to hand-pick or trim`}
+              </div>
+            </div>
+          </button>
+
+          <div className="flex items-center gap-2">
+            {job.session_state?.manualOverrideActive && (
+              <button
+                type="button"
+                onClick={() => handleAutoCutAgain(true)}
+                className="inline-flex items-center gap-1.5 rounded border border-blue-500/40 bg-blue-500/15 px-3 py-1.5 text-xs font-medium text-blue-100 hover:bg-blue-500/25 cursor-pointer"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-blue-400" />
+                <span>Restore Automated Cluster Pick</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setManualOverrideOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 cursor-pointer"
+            >
+              <span>{manualOverrideOpen ? 'Hide Manual Controls' : `Open Manual Picker (${job.candidates.length})`}</span>
+              {manualOverrideOpen ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {manualOverrideOpen && (
+          <div className="border-t border-slate-800 p-6 space-y-6 bg-[#0E1420]/60">
+            {/* Pipeline Refinement Bar: 4-Seed Variations, Target ±5% Guardrail, Shot/Speech Snapping & Session Save/Load */}
+            <section className="rounded-lg border border-slate-800 bg-[#111827] px-6 py-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Layers className="h-4 w-4 text-blue-400" />
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    Edit Seed Pool, Target-Length Guardrail (±5%) &amp; Edge Snapping
+                  </h3>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={sessionInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleImportSessionProject(e.target.files?.[0] ?? null);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleExportSessionProject}
+                    className="inline-flex items-center gap-1.5 rounded border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700 cursor-pointer"
+                  >
+                    <Save className="h-3.5 w-3.5 text-blue-400" />
+                    <span>Save Session</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => sessionInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700 cursor-pointer"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-slate-300" />
+                    <span>Load Session</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                {/* 4-Seed Variation Pool Switcher */}
+                <div className="lg:col-span-7 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-300">
+                      Edit Seed Pool ({seedVariations.length} unique · 0 extra AI calls)
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                      Active total: {selectedTotalDurationSec}s
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {seedVariations.map((seed) => {
+                      const isActive = activeSeedId === seed.id;
+                      return (
+                        <button
+                          key={seed.id}
+                          type="button"
+                          onClick={() => handleApplySeed(seed.id)}
+                          title={seed.description}
+                          className={`rounded-md border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                            isActive
+                              ? 'border-blue-500 bg-blue-500/15 text-slate-100'
+                              : 'border-slate-800 bg-[#0B0F17] text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="text-xs font-semibold truncate">{seed.label.replace(/^Seed \d+ · /, '')}</div>
+                          <div className="mt-0.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                            {seed.candidates.length} cuts · {seed.totalDurationSec}s
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Target-Length Guardrail + Visual/Speech Edge Snapper */}
+                <div className="lg:col-span-5 flex flex-col justify-between gap-2.5 rounded-md border border-slate-800 bg-[#0B0F17] p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-slate-300">
+                      Target Reel Length (±5%)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={targetDurationSec}
+                        onChange={(e) => setTargetDurationSec(Number(e.target.value))}
+                        className="rounded border border-slate-700 bg-[#111827] px-2 py-1 font-mono text-xs text-slate-100"
+                      >
+                        <option value={30}>30s Short</option>
+                        <option value={60}>60s Reel</option>
+                        <option value={90}>90s Highlight</option>
+                        <option value={120}>120s Recap</option>
+                        <option value={180}>180s Mini-VOD</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => handleFitTargetDuration(targetDurationSec)}
+                        className="rounded border border-blue-500/40 bg-blue-500/15 px-2.5 py-1 text-xs font-medium text-blue-100 hover:bg-blue-500/25 cursor-pointer"
+                      >
+                        Fit ±5%
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 pt-2">
+                    <span className="text-[11px] text-slate-400">
+                      Visual shot-cut → Speech-safe silence → ±5% rollback
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!sourceFile || isSnappingEdges}
+                      onClick={handleSnapCutEdges}
+                      title={
+                        sourceFile
+                          ? 'Scan ±1.5s cut edges for hard visual cuts & speech silence gaps'
+                          : 'Load a real local video file to run shot & speech edge snapping'
+                      }
+                      className="inline-flex items-center gap-1.5 rounded bg-slate-800 border border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Wand2 className="h-3.5 w-3.5 text-blue-400" />
+                      <span>{isSnappingEdges ? 'Snapping...' : 'Snap Edges'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Main Split: Player + Timeline on Left, Candidate Inspector on Right */}
+            <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         <div className="xl:col-span-7 space-y-6">
           {/* Preview Viewport */}
           <div className="rounded-lg border border-slate-800 bg-[#111827] overflow-hidden">
@@ -911,14 +1438,19 @@ export function JobWorkspace({
             </div>
           </div>
 
-          {/* Candidate Queue Table */}
+          {/* Candidate Queue Table with Final Cut Inclusion & Reorder Controls */}
           <div className="rounded-lg border border-slate-800 bg-[#111827] overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-5 py-3.5">
-              <h3 className="text-sm font-semibold text-slate-100">
-                Highlight Candidates ({filteredCandidates.length})
-              </h3>
+              <div>
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Highlight Candidates ({job.candidates.filter((c) => c.status === 'selected').length} in Final Cut · {job.candidates.length} total)
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Check clips to include them in the stitched Final Cut MP4, or use arrows to reorder the sequence.
+                </p>
+              </div>
               <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-[#0B0F17] p-1">
-                {(['selected', 'capped', 'all'] as const).map((tab) => (
+                {(['all', 'selected', 'capped'] as const).map((tab) => (
                   <button
                     key={tab}
                     type="button"
@@ -929,48 +1461,102 @@ export function JobWorkspace({
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {tab === 'selected' ? 'Active' : tab === 'capped' ? 'Pruned by Cap' : 'All'}
+                    {tab === 'all' ? 'All' : tab === 'selected' ? 'In Final Cut' : 'Excluded'}
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="max-h-72 overflow-y-auto divide-y divide-slate-800/80">
+            <div className="max-h-80 overflow-y-auto divide-y divide-slate-800/80">
               {filteredCandidates.length === 0 ? (
                 <div className="p-6 text-center text-xs text-slate-500">
                   No candidates match this filter under the active {limits.modeLabel} cap.
                 </div>
               ) : (
-                filteredCandidates.map((cand) => {
-                  const isActive = activeCandidate?.id === cand.id;
-                  return (
-                    <button
-                      key={cand.id}
-                      type="button"
-                      onClick={() => handleSelectCandidate(cand)}
-                      className={`w-full px-5 py-3 text-left flex items-center justify-between gap-4 transition-colors cursor-pointer ${
-                        isActive ? 'bg-blue-500/12' : 'hover:bg-slate-800/30'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium text-slate-100 truncate">
-                          {cand.narrative_primary_family}
+                (() => {
+                  const selectedIds = job.candidates
+                    .filter((c) => c.status === 'selected')
+                    .map((c) => c.id);
+                  return filteredCandidates.map((cand) => {
+                    const isActive = activeCandidate?.id === cand.id;
+                    const isIncluded = cand.status === 'selected';
+                    const cutOrderIdx = selectedIds.indexOf(cand.id);
+                    return (
+                      <div
+                        key={cand.id}
+                        className={`px-4 py-3 flex items-center justify-between gap-3 transition-colors ${
+                          isActive ? 'bg-blue-500/12' : 'hover:bg-slate-800/30'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={isIncluded}
+                            aria-label={`Include ${cand.narrative_primary_family} in Final Cut`}
+                            onChange={() => handleToggleCandidateIncluded(cand.id)}
+                            className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-blue-500 shrink-0 cursor-pointer"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSelectCandidate(cand)}
+                            className="min-w-0 flex-1 text-left cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2">
+                              {isIncluded && cutOrderIdx >= 0 && (
+                                <span className="font-mono text-[11px] font-semibold text-blue-400 shrink-0">
+                                  #{cutOrderIdx + 1}
+                                </span>
+                              )}
+                              <span
+                                className={`text-sm font-medium truncate ${
+                                  isIncluded ? 'text-slate-100' : 'text-slate-400'
+                                }`}
+                              >
+                                {cand.narrative_primary_family}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-xs text-slate-400 font-mono tabular-nums">
+                              {formatTimestamp(cand.start_sec)} – {formatTimestamp(cand.end_sec)} · {cand.duration_sec}s · Est. {formatBytes(cand.estimated_clip_bytes)}
+                            </div>
+                          </button>
                         </div>
-                        <div className="mt-0.5 text-xs text-slate-400 font-mono tabular-nums">
-                          {formatTimestamp(cand.start_sec)} – {formatTimestamp(cand.end_sec)} · {cand.duration_sec}s · Est. {formatBytes(cand.estimated_clip_bytes)}
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {isIncluded && selectedIds.length > 1 && (
+                            <div className="flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                disabled={cutOrderIdx <= 0}
+                                onClick={() => handleMoveCandidateOrder(cand.id, -1)}
+                                title="Move earlier in Final Cut"
+                                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowUp className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={cutOrderIdx >= selectedIds.length - 1}
+                                onClick={() => handleMoveCandidateOrder(cand.id, 1)}
+                                title="Move later in Final Cut"
+                                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowDown className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          )}
+                          <div className="text-right min-w-[54px]">
+                            <div className="font-mono text-sm font-semibold text-slate-100 tabular-nums">
+                              {cand.score.toFixed(1)}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {isIncluded ? 'Final Cut' : 'Excluded'}
+                            </div>
+                          </div>
                         </div>
                       </div>
-                      <div className="text-right shrink-0">
-                        <div className="font-mono text-sm font-semibold text-slate-100 tabular-nums">
-                          {cand.score.toFixed(1)}
-                        </div>
-                        <div className="text-xs text-slate-500">
-                          {cand.status === 'capped_by_test_mode' ? 'Pruned' : cand.export_strategy === 'workerfs_stream_copy' ? 'WORKERFS' : 'WebCodecs'}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })
+                    );
+                  });
+                })()
               )}
             </div>
           </div>
@@ -1066,6 +1652,9 @@ export function JobWorkspace({
             </div>
           </section>
         </div>
+      </div>
+          </div>
+        )}
       </div>
     </div>
   );

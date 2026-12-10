@@ -22,8 +22,16 @@ import {
   isHostedCloudPreview,
 } from './config/featureLimits';
 import { DEFAULT_PRESETS, VIRTUAL_TEST_PROFILES } from './config/presets';
+import {
+  DEFAULT_EDITOR_PERSONA_ID,
+  getDefaultPersonaById,
+  loadSavedEditorPersonas,
+  saveEditorPersonas,
+} from './config/editorPersonas';
 import { runDryRunPipeline } from './engine/dryRunPipeline';
 import { browserMediaProcessor } from './engine/mediaProcessor';
+import { scanRealLocalVideoHighlights } from './engine/realHighlightScanner';
+import { runClusterDirector } from './engine/clusterDirector';
 import {
   clearStoredJobs,
   deleteStoredJob,
@@ -36,6 +44,7 @@ import { recordClientRunLog } from './utils/runLogClient';
 import type {
   CutBenchSettings,
   DryRunJobRecord,
+  EditorPersona,
   PresetConfig,
   SystemCapabilities,
   VirtualFileProfile,
@@ -52,6 +61,7 @@ const DEFAULT_SETTINGS: CutBenchSettings = {
   customBaseUrl: 'http://localhost:11434/v1',
   customModel: 'qwen2.5:3b',
   selectedPresetName: 'default',
+  selectedPersonaId: DEFAULT_EDITOR_PERSONA_ID,
 };
 
 function loadInitialSettings(): CutBenchSettings {
@@ -74,6 +84,7 @@ export default function App() {
   // Session-only custom provider API key — never persisted to localStorage or IndexedDB
   const [customApiKey, setCustomApiKey] = useState<string>('');
   const [presets, setPresets] = useState<PresetConfig[]>(DEFAULT_PRESETS);
+  const [editorPersonas, setEditorPersonas] = useState<EditorPersona[]>(loadSavedEditorPersonas);
   const [jobs, setJobs] = useState<DryRunJobRecord[]>([]);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [matrixResults, setMatrixResults] = useState<DryRunJobRecord[]>([]);
@@ -91,6 +102,13 @@ export default function App() {
   const activePreset = useMemo(
     () => presets.find((p) => p.name === settings.selectedPresetName) ?? presets[0] ?? DEFAULT_PRESETS[0],
     [presets, settings.selectedPresetName]
+  );
+
+  const activePersona = useMemo(
+    () =>
+      editorPersonas.find((p) => p.id === settings.selectedPersonaId) ??
+      editorPersonas[0],
+    [editorPersonas, settings.selectedPersonaId]
   );
 
   const activeJob = useMemo(
@@ -127,7 +145,7 @@ export default function App() {
         const initialProfile = settings.isTestMode
           ? VIRTUAL_TEST_PROFILES[1] // 1.00 GB exact test cap
           : VIRTUAL_TEST_PROFILES[4]; // 10.00 GB full cap
-        const seedJob = runDryRunPipeline({
+        const seedJobRaw = runDryRunPipeline({
           profile: initialProfile,
           preset: initialPreset,
           isTestMode: settings.isTestMode,
@@ -136,6 +154,7 @@ export default function App() {
           customModel: settings.customModel,
           hasCustomApiKey: Boolean(customApiKey.trim()),
         });
+        const seedJob = applyAutoClusterDirector(seedJobRaw, initialPreset);
         await saveStoredJob(seedJob);
         if (!cancelled) {
           setJobs([seedJob]);
@@ -165,13 +184,44 @@ export default function App() {
     };
   }, []);
 
+  function applyAutoClusterDirector(
+    record: DryRunJobRecord,
+    preset: PresetConfig
+  ): DryRunJobRecord {
+    if (record.status !== 'completed' || record.candidates.length === 0) return record;
+    const afkWins = record.session_state?.afkWindows ?? [];
+    const afkTotalSec = afkWins.reduce((sum, w) => sum + w.duration_sec, 0);
+    const directed = runClusterDirector({
+      candidates: record.candidates,
+      sourceName: record.source_name,
+      sourceDurationSec: record.source_duration_sec,
+      preset,
+      targetDurationSec: record.session_state?.targetDurationSec,
+      selectionMode: 'auto_cluster',
+      afkWindowsCount: afkWins.length,
+      afkSecondsFiltered: afkTotalSec,
+    });
+    return {
+      ...record,
+      candidates: directed.candidates,
+      session_state: {
+        ...(record.session_state ?? {}),
+        activeSeedId: directed.plan.winningSeedId,
+        targetDurationSec: directed.plan.targetDurationSec,
+        directorPlan: directed.plan,
+        manualOverrideActive: false,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+  }
+
   async function executeSingleDryRun(
     profile: VirtualFileProfile,
     overrideTestMode?: boolean
   ) {
     const effectiveTestMode =
       typeof overrideTestMode === 'boolean' ? overrideTestMode : settings.isTestMode;
-    const record = runDryRunPipeline({
+    const rawRecord = runDryRunPipeline({
       profile,
       preset: activePreset,
       isTestMode: effectiveTestMode,
@@ -180,6 +230,7 @@ export default function App() {
       customModel: settings.customModel,
       hasCustomApiKey: Boolean(customApiKey.trim()),
     });
+    const record = applyAutoClusterDirector(rawRecord, activePreset);
     await saveStoredJob(record);
     setJobs((prev) => [record, ...prev.slice(0, 29)]);
     setActiveJobId(record.id);
@@ -269,11 +320,11 @@ export default function App() {
   async function handleRunRealFileDryRun(
     file: File,
     overrideTestMode?: boolean
-  ): Promise<string | null> {
+  ): Promise<{ objectUrl: string | null; codecWarning?: string; realAudioCandidates?: number }> {
     const effectiveTestMode =
       typeof overrideTestMode === 'boolean' ? overrideTestMode : settings.isTestMode;
     const probed = await browserMediaProcessor.probeLocalFileMetadata(file, effectiveTestMode);
-    const record = runDryRunPipeline({
+    let record = runDryRunPipeline({
       profile: probed.descriptor,
       preset: activePreset,
       isTestMode: effectiveTestMode,
@@ -282,6 +333,36 @@ export default function App() {
       customModel: settings.customModel,
       hasCustomApiKey: Boolean(customApiKey.trim()),
     });
+
+    let realAudioCandidates: number | undefined;
+    if (record.status === 'completed') {
+      const realScan = await scanRealLocalVideoHighlights({
+        sourceFile: file,
+        jobId: record.id,
+        sourceDurationSec: probed.descriptor.durationSec,
+        preset: activePreset,
+        isTestMode: effectiveTestMode,
+      });
+      if (realScan.usedRealAudio && realScan.candidates.length > 0) {
+        realAudioCandidates = realScan.candidates.length;
+        record = {
+          ...record,
+          loudness_profile: realScan.loudnessProfile,
+          candidates: realScan.candidates,
+          clip_content: realScan.clipContent,
+          transcript_segments: realScan.transcriptSegments,
+          session_state: {
+            ...(record.session_state ?? {}),
+            audioExcitementPeaks: realScan.excitementPeaks,
+            afkWindows: realScan.afkWindows ?? [],
+            repetitionGroups: realScan.repetitionGroups ?? [],
+            updatedAt: new Date().toISOString(),
+          },
+        };
+      }
+      record = applyAutoClusterDirector(record, activePreset);
+    }
+
     await saveStoredJob(record);
     if (probed.objectUrl) {
       setLocalMediaByJobId((prev) => ({
@@ -295,12 +376,12 @@ export default function App() {
 
     void recordClientRunLog({
       category: 'local_file_probe',
-      level: 'info',
+      level: probed.codecWarning ? 'warn' : 'info',
       mode: effectiveTestMode ? 'test_mode_1gb' : 'full_mode_50gb',
       dry_run: settings.dryRunOnly,
       provider_mode: settings.providerMode,
       runOutcome: 'completed',
-      summary: `Probed real local video file ${file.name} (${formatBytes(file.size)}) with ${probed.firstSliceBytesRead} B header slice.`,
+      summary: `Probed real local video file ${file.name} (${formatBytes(file.size)}) with ${probed.firstSliceBytesRead} B header slice${realAudioCandidates ? ` and scanned ${realAudioCandidates} real audio highlight candidates` : ''}.${probed.codecWarning ? ' (codec warning)' : ''}`,
       details: {
         job_id: record.id,
         file_name: file.name,
@@ -308,15 +389,29 @@ export default function App() {
         duration_sec: probed.descriptor.durationSec,
         resolution: `${probed.descriptor.width}x${probed.descriptor.height}`,
         header_slice_bytes_read: probed.firstSliceBytesRead,
+        real_audio_candidates: realAudioCandidates ?? 0,
         peak_heap_mb: record.peak_heap_mb,
+        codec_warning: probed.codecWarning ?? null,
       },
     });
 
-    return probed.objectUrl;
+    return {
+      objectUrl: probed.objectUrl,
+      codecWarning: probed.codecWarning,
+      realAudioCandidates,
+    };
   }
 
-  async function handleReanalyzeActiveJob() {
+  async function handleReanalyzeActiveJob(presetNameOverride?: string) {
     if (!activeJob) return;
+    const targetPreset = presetNameOverride
+      ? presets.find((p) => p.name === presetNameOverride) ?? activePreset
+      : activePreset;
+
+    if (presetNameOverride && presetNameOverride !== settings.selectedPresetName) {
+      setSettings((prev) => ({ ...prev, selectedPresetName: targetPreset.name }));
+    }
+
     const attached = localMediaByJobId[activeJob.id];
     const [wStr, hStr] = activeJob.source_resolution.split(' @ ')[0]?.split('x') ?? ['1920', '1080'];
     const fpsStr = activeJob.source_resolution.split('@ ')[1]?.replace('fps', '') ?? '60';
@@ -334,7 +429,7 @@ export default function App() {
         isVirtual: activeJob.is_virtual_dry_run,
         fileHandle: attached?.file,
       },
-      preset: activePreset,
+      preset: targetPreset,
       isTestMode: settings.isTestMode,
       providerMode: settings.providerMode,
       customBaseUrl: settings.customBaseUrl,
@@ -342,11 +437,40 @@ export default function App() {
       hasCustomApiKey: Boolean(customApiKey.trim()),
     });
 
-    const updatedRecord: DryRunJobRecord = {
+    let updatedRecord: DryRunJobRecord = {
       ...rerun,
       id: activeJob.id,
       created_at: activeJob.created_at,
+      session_state: activeJob.session_state,
     };
+
+    if (attached?.file && updatedRecord.status === 'completed') {
+      const realScan = await scanRealLocalVideoHighlights({
+        sourceFile: attached.file,
+        jobId: activeJob.id,
+        sourceDurationSec: activeJob.source_duration_sec,
+        preset: targetPreset,
+        isTestMode: settings.isTestMode,
+      });
+      if (realScan.usedRealAudio && realScan.candidates.length > 0) {
+        updatedRecord = {
+          ...updatedRecord,
+          loudness_profile: realScan.loudnessProfile,
+          candidates: realScan.candidates,
+          clip_content: realScan.clipContent,
+          transcript_segments: realScan.transcriptSegments,
+          session_state: {
+            ...(updatedRecord.session_state ?? {}),
+            audioExcitementPeaks: realScan.excitementPeaks,
+            afkWindows: realScan.afkWindows ?? [],
+            repetitionGroups: realScan.repetitionGroups ?? [],
+            updatedAt: new Date().toISOString(),
+          },
+        };
+      }
+    }
+
+    updatedRecord = applyAutoClusterDirector(updatedRecord, targetPreset);
 
     await saveStoredJob(updatedRecord);
     setJobs((prev) => prev.map((j) => (j.id === updatedRecord.id ? updatedRecord : j)));
@@ -358,10 +482,10 @@ export default function App() {
       dry_run: settings.dryRunOnly,
       provider_mode: settings.providerMode,
       runOutcome: updatedRecord.status === 'completed' ? 'completed' : 'blocked',
-      summary: `Re-scored ${updatedRecord.source_name} with preset "${activePreset.display_name}".`,
+      summary: `Re-scored ${updatedRecord.source_name} with preset "${targetPreset.display_name}".`,
       details: {
         job_id: updatedRecord.id,
-        preset_name: activePreset.name,
+        preset_name: targetPreset.name,
         selected_candidates: updatedRecord.candidates.filter((c) => c.status === 'selected').length,
       },
     });
@@ -408,6 +532,60 @@ export default function App() {
     setPresets((prev) =>
       prev.map((p) => (p.name === updatedPreset.name ? updatedPreset : p))
     );
+  }
+
+  function handleSelectPersona(personaId: string) {
+    setSettings((prev) => ({ ...prev, selectedPersonaId: personaId }));
+  }
+
+  function handleSavePersona(updated: EditorPersona) {
+    setEditorPersonas((prev) => {
+      const next = prev.map((p) => (p.id === updated.id ? updated : p));
+      saveEditorPersonas(next);
+      return next;
+    });
+  }
+
+  function handleCreatePersona(name: string, systemPrompt: string, tagline?: string) {
+    const trimmedName = name.trim().slice(0, 64);
+    const trimmedPrompt = systemPrompt.trim();
+    if (!trimmedName || !trimmedPrompt) return;
+    const created: EditorPersona = {
+      id: `custom_${Date.now().toString(36)}`,
+      name: trimmedName,
+      tagline: tagline?.trim() || 'Custom saved AI editor personality',
+      systemPrompt: trimmedPrompt,
+      isBuiltIn: false,
+    };
+    setEditorPersonas((prev) => {
+      const next = [...prev, created];
+      saveEditorPersonas(next);
+      return next;
+    });
+    setSettings((prev) => ({ ...prev, selectedPersonaId: created.id }));
+  }
+
+  function handleDeletePersona(personaId: string) {
+    setEditorPersonas((prev) => {
+      const target = prev.find((p) => p.id === personaId);
+      if (!target || target.isBuiltIn) return prev;
+      const next = prev.filter((p) => p.id !== personaId);
+      saveEditorPersonas(next);
+      return next;
+    });
+    if (settings.selectedPersonaId === personaId) {
+      setSettings((prev) => ({ ...prev, selectedPersonaId: DEFAULT_EDITOR_PERSONA_ID }));
+    }
+  }
+
+  function handleResetBuiltInPersona(personaId: string) {
+    const def = getDefaultPersonaById(personaId);
+    if (!def) return;
+    setEditorPersonas((prev) => {
+      const next = prev.map((p) => (p.id === personaId ? { ...def } : p));
+      saveEditorPersonas(next);
+      return next;
+    });
   }
 
   const navItems: Array<{ id: ActiveTab; label: string; icon: typeof FlaskConical }> = [
@@ -659,8 +837,16 @@ export default function App() {
               sourceFile={activeJob ? localMediaByJobId[activeJob.id]?.file ?? null : null}
               sourcePreviewUrl={activeJob ? localMediaByJobId[activeJob.id]?.objectUrl ?? null : null}
               settings={settings}
+              presets={presets}
               activePreset={activePreset}
+              editorPersonas={editorPersonas}
+              activePersona={activePersona}
               customApiKey={customApiKey}
+              onSelectPersona={handleSelectPersona}
+              onSavePersona={handleSavePersona}
+              onCreatePersona={handleCreatePersona}
+              onDeletePersona={handleDeletePersona}
+              onResetPersona={handleResetBuiltInPersona}
               onRunRealFileDryRun={handleRunRealFileDryRun}
               onReanalyzeWithPreset={handleReanalyzeActiveJob}
               onDisableTestMode={() =>

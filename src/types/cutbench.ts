@@ -38,6 +38,96 @@ export type FramingTemplateId =
 
 export type FacecamCorner = 'top_right' | 'top_left' | 'bottom_right' | 'bottom_left';
 
+export type ExportTransitionStyle =
+  | 'auto'
+  | 'crossfade'
+  | 'flash_cut'
+  | 'dip_to_black'
+  | 'hard_cut';
+
+export type NarrativeArcRole = 'hook_intro' | 'rising_action' | 'climax' | 'outro_payoff';
+
+export interface ClusterSummary {
+  clusterId: number;
+  label: string;
+  memberCount: number;
+  selectedCount: number;
+  avgGrade: number;
+  peakLoudnessDb: number;
+  centroidEnergy: number;
+  centroidHook: number;
+  centroidReaction: number;
+}
+
+export interface AfkDetectionWeights {
+  visual_static_weight: number; // Weight for frame-to-frame static center viewport
+  macro_drift_weight: number; // Weight for long-window anchor comparison (catches ambient idle sway!)
+  ambient_audio_flatness_weight: number; // Weight for flat ambient audio bed (low variance, no speech/combat spikes)
+  min_afk_window_sec: number; // Minimum continuous idle window length to flag as long-term AFK
+  repetition_penalty_weight: number; // Penalty multiplier for visually repetitive scenes / lobbies
+}
+
+export interface CaptionWeights {
+  dialogue_transcript_weight: number; // Priority weight for genuine spoken dialogue
+  silent_peak_callout_weight: number; // Weight for punchy visual callouts on high-action silent peaks
+  kinetic_max_words: number; // 1-3 words per kinetic subtitle beat (viral retention best practice)
+  keyword_emphasis_threshold: number; // 0..1 threshold for selective yellow keyword highlight
+  dead_air_suppress_sec: number; // Suppress captions across silent dead air > N sec
+  safe_zone_y_ratio: number; // Vertical anchor ratio inside Shorts/TikTok/Reels UI safe zone (0.72)
+}
+
+export interface AfkWindow {
+  start_sec: number;
+  end_sec: number;
+  duration_sec: number;
+  confidence: number; // 0..1
+  reason: string;
+}
+
+export interface SceneRepetitionGroup {
+  groupId: number;
+  memberCandidateIds: string[];
+  avgSimilarity: number;
+  keptCandidateId: string;
+  label: string;
+}
+
+export interface EditorPersona {
+  id: string;
+  name: string;
+  tagline: string;
+  systemPrompt: string;
+  isBuiltIn?: boolean;
+}
+
+export interface DirectorPlanSummary {
+  pickIndex: number;
+  totalPicks: number;
+  winningSeedId: 'balanced' | 'high_energy' | 'alternate_takes' | 'hook_first';
+  winningTitle: string;
+  overallGrade: number;
+  rationale: string;
+  mergedBurstCount: number;
+  selectedCount: number;
+  totalCandidatesEvaluated: number;
+  targetDurationSec: number;
+  actualDurationSec: number;
+  recommendedTransition: ExportTransitionStyle;
+  introTitle: string;
+  introSubtitle: string;
+  outroTitle: string;
+  outroSubtitle: string;
+  clusters: ClusterSummary[];
+  selectionMode: 'auto_cluster' | 'ai_cluster' | 'manual_override';
+  afkWindowsDetected?: number;
+  afkSecondsFiltered?: number;
+  repetitiveScenesFiltered?: number;
+  dialogueAnalyzedCount?: number;
+  personaId?: string;
+  personaName?: string;
+  directorReport?: string;
+}
+
 export interface CuttingRules {
   pacing_profile: PacingProfile;
   afk_silence_removal: boolean;
@@ -112,6 +202,18 @@ export interface ClipCandidate {
   status: 'selected' | 'capped_by_test_mode' | 'reviewed';
   crop_position?: 'top' | 'center' | 'bottom';
   horizontal_position?: 'left' | 'center' | 'right';
+  cluster_id?: number;
+  cluster_label?: string;
+  signature_grade?: number;
+  arc_role?: NarrativeArcRole;
+  transition_in?: Exclude<ExportTransitionStyle, 'auto'>;
+  afk_score?: number; // 0..1 (higher = long-term AFK/idle, even with active ambient environment)
+  visual_motion_score?: number; // 0..1 (active gameplay center-viewport movement)
+  repetition_score?: number; // 0..1 (visual similarity to repeated scenes/lobbies)
+  scene_group_id?: number; // Visual scene fingerprint cluster for deduplication
+  dialogue_density?: number; // 0..1 (real spoken word density)
+  dialogue_hook_score?: number; // 0..1 (emotional/hook strength of dialogue)
+  spoken_excerpt?: string; // Genuine transcribed dialogue excerpt
 }
 
 export interface ClipContent {
@@ -186,6 +288,18 @@ export interface DryRunJobRecord {
     exportOptions?: Record<string, unknown>;
     audioExcitementPeaks?: Array<{ sec: number; rmsDb: number; relativeSpikeDb: number }>;
     lastSnapSummary?: string;
+    aiRecommendedPreset?: string;
+    aiRecommendedReason?: string;
+    directorPlan?: DirectorPlanSummary;
+    manualOverrideActive?: boolean;
+    afkWindows?: AfkWindow[];
+    repetitionGroups?: SceneRepetitionGroup[];
+    afkWeights?: AfkDetectionWeights;
+    captionWeights?: CaptionWeights;
+    dialogueTranscribed?: boolean;
+    personaId?: string;
+    personaName?: string;
+    directorReport?: string;
     updatedAt?: string;
   };
 }
@@ -197,6 +311,7 @@ export interface CutBenchSettings {
   customBaseUrl: string;
   customModel: string;
   selectedPresetName: string;
+  selectedPersonaId?: string;
 }
 
 export interface SystemCapabilities {

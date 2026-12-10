@@ -19,6 +19,7 @@ export interface MediaSourceDescriptor {
   hasWebcamOverlay: boolean;
   isVirtual: boolean;
   fileHandle?: File;
+  codecWarning?: string;
 }
 
 export interface StreamPlan {
@@ -44,6 +45,7 @@ export interface MediaProcessor {
     descriptor: MediaSourceDescriptor;
     objectUrl: string | null;
     firstSliceBytesRead: number;
+    codecWarning?: string;
   }>;
 }
 
@@ -107,6 +109,7 @@ export class BrowserStreamingMediaProcessor implements MediaProcessor {
     descriptor: MediaSourceDescriptor;
     objectUrl: string | null;
     firstSliceBytesRead: number;
+    codecWarning?: string;
   }> {
     const gate = evaluateFileSizeGate(file.size, isTestMode);
     if (!gate.allowed) {
@@ -118,11 +121,26 @@ export class BrowserStreamingMediaProcessor implements MediaProcessor {
     const headerBuf = await headerSlice.arrayBuffer();
 
     const objectUrl = URL.createObjectURL(file);
-    const probed = await new Promise<{ duration: number; width: number; height: number }>((resolve) => {
+    const probed = await new Promise<{
+      duration: number;
+      width: number;
+      height: number;
+      codecWarning?: string;
+    }>((resolve) => {
       const video = document.createElement('video');
       video.preload = 'metadata';
       video.muted = true;
+      const timer = window.setTimeout(() => {
+        cleanup();
+        resolve({
+          duration: 600,
+          width: 1920,
+          height: 1080,
+          codecWarning: `Timed out reading video metadata for "${file.name}". Browser may not natively decode this container/codec — use MP4 (H.264) or export via the 1-click Windows FFmpeg .BAT script.`,
+        });
+      }, 6000);
       const cleanup = () => {
+        window.clearTimeout(timer);
         releaseMediaResources(video);
       };
       video.onloadedmetadata = () => {
@@ -134,7 +152,12 @@ export class BrowserStreamingMediaProcessor implements MediaProcessor {
       };
       video.onerror = () => {
         cleanup();
-        resolve({ duration: 600, width: 1920, height: 1080 });
+        resolve({
+          duration: 600,
+          width: 1920,
+          height: 1080,
+          codecWarning: `Browser cannot natively decode "${file.name}" (e.g., MKV/HEVC/AV1). You can still generate cutlists and cut it locally with GPU acceleration using the 1-click Windows FFmpeg .BAT script.`,
+        });
       };
       video.src = objectUrl;
     });
@@ -152,14 +175,16 @@ export class BrowserStreamingMediaProcessor implements MediaProcessor {
         durationSec: Math.round(probed.duration),
         width: probed.width,
         height: probed.height,
-        fps: 60,
+        fps: 30,
         codec,
-        hasWebcamOverlay: true,
+        hasWebcamOverlay: probed.width > probed.height,
         isVirtual: false,
         fileHandle: file,
+        codecWarning: probed.codecWarning,
       },
       objectUrl,
       firstSliceBytesRead: headerBuf.byteLength,
+      codecWarning: probed.codecWarning,
     };
   }
 }

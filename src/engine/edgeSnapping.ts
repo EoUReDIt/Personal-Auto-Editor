@@ -1,5 +1,6 @@
 import type { ClipCandidate } from '../types/cutbench';
-import { MIN_FIT_CUT_SEC, restoreTargetBand } from './highlightPolicy';
+import { getOrDecodeFileAudio, mixAudioBufferToMono } from './audioCache';
+import { MIN_FIT_CUT_SEC, resolveCandidateOverlaps, restoreTargetBand } from './highlightPolicy';
 
 /**
  * Pure + Browser Edge-Snapping Module inspired by PilotPenguin Highlighters:
@@ -453,7 +454,7 @@ export function releaseMediaResources(
 async function seekVideoFast(video: HTMLVideoElement, targetSec: number): Promise<void> {
   return new Promise((resolve) => {
     const clamped = Math.max(0, Math.min(targetSec, Math.max(0, (video.duration || targetSec) - 0.05)));
-    if (Math.abs(video.currentTime - clamped) < 0.03 && video.readyState >= 2) {
+    if (Math.abs(video.currentTime - clamped) < 0.01 && video.readyState >= 2) {
       resolve();
       return;
     }
@@ -599,76 +600,63 @@ export async function refineCandidateEdgesFromFile(params: {
       audioSkippedReason = `Skipped full-file audio decode (${Math.round(sourceFile.size / (1024 * 1024))} MB > 600 MB RAM safety cap).`;
     } else {
       onProgress?.('Analyzing mono audio silence gaps & excitement peaks...');
-      const AudioContextCtor =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioContextCtor) {
-        const audioCtx = new AudioContextCtor();
-        try {
-          const buf = await sourceFile.arrayBuffer();
-          const decoded = await audioCtx.decodeAudioData(buf);
-          // Mix down to mono Float32Array
-          const len = decoded.length;
-          const mono = new Float32Array(len);
-          const chCount = decoded.numberOfChannels;
-          for (let ch = 0; ch < chCount; ch++) {
-            const data = decoded.getChannelData(ch);
-            for (let i = 0; i < len; i++) {
-              mono[i] += data[i] / chCount;
-            }
-          }
-          const analysis = analyzeMonoAudioSamples(mono, decoded.sampleRate);
-          excitementPeaks = analysis.excitementPeaks;
+      const decodedRes = await getOrDecodeFileAudio(sourceFile);
+      if (!decodedRes.buffer) {
+        audioSkippedReason =
+          decodedRes.reason ?? 'Browser could not decode audio track for speech-safe snapping.';
+      } else {
+        const decoded = decodedRes.buffer;
+        const mono = mixAudioBufferToMono(decoded);
+        const analysis = analyzeMonoAudioSamples(mono, decoded.sampleRate);
+        excitementPeaks = analysis.excitementPeaks;
 
-          if (!analysis.enabled) {
-            audioSkippedReason = analysis.reason;
-          } else {
-            const beforeAudio = currentSelected.map((c) => ({ ...c }));
-            currentSelected = currentSelected.map((cand) => {
-              const sSnap = snapEdgeToSpeechSilence(
-                cand.start_sec,
-                'start',
-                analysis.silenceGaps,
-                sourceDurationSec
-              );
-              const eSnap = snapEdgeToSpeechSilence(
-                cand.end_sec,
-                'end',
-                analysis.silenceGaps,
-                sourceDurationSec
-              );
-              let nextStart = cand.start_sec;
-              let nextEnd = cand.end_sec;
-              if (sSnap.snapped && cand.end_sec - sSnap.snappedSec >= MIN_FIT_CUT_SEC) {
-                nextStart = sSnap.snappedSec;
-                audioSnapsApplied++;
-              }
-              if (eSnap.snapped && eSnap.snappedSec - nextStart >= MIN_FIT_CUT_SEC) {
-                nextEnd = eSnap.snappedSec;
-                audioSnapsApplied++;
-              }
-              return {
-                ...cand,
-                start_sec: Number(nextStart.toFixed(2)),
-                end_sec: Number(nextEnd.toFixed(2)),
-                duration_sec: Number(Math.max(MIN_FIT_CUT_SEC, nextEnd - nextStart).toFixed(2)),
-              };
-            });
-
-            if (effectiveTargetSec > 0) {
-              const guarded = restoreTargetBand(beforeAudio, currentSelected, effectiveTargetSec);
-              currentSelected = guarded.items;
-              revertedByGuardrail += guarded.revertedIds.length;
+        if (!analysis.enabled) {
+          audioSkippedReason = analysis.reason;
+        } else {
+          const beforeAudio = currentSelected.map((c) => ({ ...c }));
+          currentSelected = currentSelected.map((cand) => {
+            const sSnap = snapEdgeToSpeechSilence(
+              cand.start_sec,
+              'start',
+              analysis.silenceGaps,
+              sourceDurationSec
+            );
+            const eSnap = snapEdgeToSpeechSilence(
+              cand.end_sec,
+              'end',
+              analysis.silenceGaps,
+              sourceDurationSec
+            );
+            let nextStart = cand.start_sec;
+            let nextEnd = cand.end_sec;
+            if (sSnap.snapped && cand.end_sec - sSnap.snappedSec >= MIN_FIT_CUT_SEC) {
+              nextStart = sSnap.snappedSec;
+              audioSnapsApplied++;
             }
+            if (eSnap.snapped && eSnap.snappedSec - nextStart >= MIN_FIT_CUT_SEC) {
+              nextEnd = eSnap.snappedSec;
+              audioSnapsApplied++;
+            }
+            return {
+              ...cand,
+              start_sec: Number(nextStart.toFixed(2)),
+              end_sec: Number(nextEnd.toFixed(2)),
+              duration_sec: Number(Math.max(MIN_FIT_CUT_SEC, nextEnd - nextStart).toFixed(2)),
+            };
+          });
+
+          if (effectiveTargetSec > 0) {
+            const guarded = restoreTargetBand(beforeAudio, currentSelected, effectiveTargetSec);
+            currentSelected = guarded.items;
+            revertedByGuardrail += guarded.revertedIds.length;
           }
-        } catch {
-          audioSkippedReason = 'Browser could not decode audio track for speech-safe snapping.';
-        } finally {
-          await audioCtx.close().catch(() => undefined);
         }
       }
     }
   }
+
+  // Guarantee zero overlaps between adjacent selected cuts after visual & audio snapping
+  currentSelected = resolveCandidateOverlaps(currentSelected, sourceDurationSec);
 
   // Merge refined selected candidates back into the full candidate list
   const refinedMap = new Map(currentSelected.map((c) => [c.id, c]));

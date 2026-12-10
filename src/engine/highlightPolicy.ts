@@ -248,3 +248,70 @@ export function restoreTargetBand<T extends ClipCandidate>(
     withinBand: total >= lower && total <= upper,
   };
 }
+
+/**
+ * Guarantees chronologically ordered, strictly non-overlapping cuts within [0, sourceDurationSec].
+ * If two adjacent selected cuts overlap (e.g. after visual/speech edge snapping or manual edits),
+ * splits the overlap cleanly at the midpoint while honoring MIN_FIT_CUT_SEC.
+ */
+export function resolveCandidateOverlaps<T extends ClipCandidate>(
+  candidates: T[],
+  sourceDurationSec: number,
+  minGapSec: number = 0.05
+): T[] {
+  if (candidates.length <= 1) {
+    return candidates.map((c) => {
+      const start = Number(Math.max(0, Math.min(c.start_sec, Math.max(0, sourceDurationSec - MIN_FIT_CUT_SEC))).toFixed(2));
+      const end = Number(Math.min(sourceDurationSec, Math.max(start + MIN_FIT_CUT_SEC, c.end_sec)).toFixed(2));
+      return { ...c, start_sec: start, end_sec: end, duration_sec: Number((end - start).toFixed(2)) };
+    });
+  }
+
+  const sorted = [...candidates]
+    .sort((a, b) => a.start_sec - b.start_sec)
+    .map((c) => ({ ...c }));
+
+  for (let i = 0; i < sorted.length; i++) {
+    const cur = sorted[i];
+    const clampedStart = Math.max(0, Math.min(cur.start_sec, Math.max(0, sourceDurationSec - MIN_FIT_CUT_SEC)));
+    const clampedEnd = Math.min(sourceDurationSec, Math.max(clampedStart + MIN_FIT_CUT_SEC, cur.end_sec));
+    sorted[i] = {
+      ...cur,
+      start_sec: Number(clampedStart.toFixed(2)),
+      end_sec: Number(clampedEnd.toFixed(2)),
+      duration_sec: Number((clampedEnd - clampedStart).toFixed(2)),
+    };
+  }
+
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    const cur = sorted[i];
+    if (prev.end_sec + minGapSec > cur.start_sec) {
+      const midpoint = Number(((prev.end_sec + cur.start_sec) / 2).toFixed(2));
+      const safePrevEnd = Math.max(prev.start_sec + MIN_FIT_CUT_SEC, midpoint - minGapSec / 2);
+      const safeCurStart = Math.min(
+        Math.max(safePrevEnd + minGapSec, cur.start_sec),
+        Math.max(safePrevEnd + minGapSec, cur.end_sec - MIN_FIT_CUT_SEC)
+      );
+      const safeCurEnd = Math.min(
+        sourceDurationSec,
+        Math.max(safeCurStart + MIN_FIT_CUT_SEC, cur.end_sec)
+      );
+
+      sorted[i - 1] = {
+        ...prev,
+        end_sec: Number(safePrevEnd.toFixed(2)),
+        duration_sec: Number(Math.max(MIN_FIT_CUT_SEC, safePrevEnd - prev.start_sec).toFixed(2)),
+      };
+      sorted[i] = {
+        ...cur,
+        start_sec: Number(safeCurStart.toFixed(2)),
+        end_sec: Number(safeCurEnd.toFixed(2)),
+        duration_sec: Number(Math.max(MIN_FIT_CUT_SEC, safeCurEnd - safeCurStart).toFixed(2)),
+      };
+    }
+  }
+
+  return sorted;
+}
+

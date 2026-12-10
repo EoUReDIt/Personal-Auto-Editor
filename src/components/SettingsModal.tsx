@@ -73,6 +73,45 @@ export function SettingsModal({
   const [showKey, setShowKey] = useState(false);
   const [runLog, setRunLog] = useState<RunLogSnapshot | null>(null);
   const [logNotice, setLogNotice] = useState<string | null>(null);
+  const [testingConnection, setTestingConnection] = useState(false);
+  const [connectionStatus, setConnectionStatus] = useState<{ ok: boolean; message: string } | null>(
+    null
+  );
+
+  async function handleTestAiConnection() {
+    setTestingConnection(true);
+    setConnectionStatus(null);
+    try {
+      const res = await fetch('/api/ai/test-connection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerMode: settings.providerMode,
+          testMode: settings.isTestMode,
+          customEndpoint:
+            settings.providerMode === 'custom_provider'
+              ? {
+                  baseUrl: settings.customBaseUrl,
+                  model: settings.customModel,
+                  apiKey: customApiKey,
+                }
+              : undefined,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; message?: string };
+      setConnectionStatus({
+        ok: Boolean(res.ok && data.ok),
+        message: data.message ?? (res.ok ? 'Connection verified.' : `HTTP ${res.status}`),
+      });
+    } catch (err) {
+      setConnectionStatus({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Unable to reach local server.',
+      });
+    } finally {
+      setTestingConnection(false);
+    }
+  }
 
   useEffect(() => {
     if (!isOpen) return;
@@ -382,19 +421,40 @@ export function SettingsModal({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 text-xs">
-                      {urlValidation.valid ? (
-                        <>
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                          <span className="text-emerald-300">{urlValidation.reason}</span>
-                        </>
-                      ) : (
-                        <>
-                          <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                          <span className="text-amber-300">{urlValidation.reason}</span>
-                        </>
-                      )}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2">
+                        {urlValidation.valid ? (
+                          <>
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                            <span className="text-emerald-300">{urlValidation.reason}</span>
+                          </>
+                        ) : (
+                          <>
+                            <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                            <span className="text-amber-300">{urlValidation.reason}</span>
+                          </>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={testingConnection || !urlValidation.valid}
+                        onClick={handleTestAiConnection}
+                        className="rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                      >
+                        {testingConnection ? 'Testing...' : 'Test Connection (0 Tokens)'}
+                      </button>
                     </div>
+                    {connectionStatus && (
+                      <div
+                        className={`rounded border px-3 py-2 text-xs ${
+                          connectionStatus.ok
+                            ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                            : 'border-red-500/35 bg-red-500/10 text-red-200'
+                        }`}
+                      >
+                        {connectionStatus.message}
+                      </div>
+                    )}
                   </>
                 )}
               </div>
@@ -402,13 +462,34 @@ export function SettingsModal({
 
             {/* Server Gemini Info (Zero UI key input) */}
             {settings.providerMode === 'server_gemini' && (
-              <div className="rounded-md border border-slate-800 bg-[#0E1420] p-4 text-xs text-slate-300 space-y-1">
-                <div className="font-medium text-slate-100">
-                  Server-Side Gemini Route (/api/analyze-candidates)
+              <div className="rounded-md border border-slate-800 bg-[#0E1420] p-4 text-xs text-slate-300 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-medium text-slate-100">
+                    Server-Side Gemini Route (/api/analyze-candidates)
+                  </div>
+                  <button
+                    type="button"
+                    disabled={testingConnection}
+                    onClick={handleTestAiConnection}
+                    className="rounded border border-slate-700 bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                  >
+                    {testingConnection ? 'Checking...' : 'Check Server AI (0 Tokens)'}
+                  </button>
                 </div>
                 <p className="text-slate-400">
                   Reads <span className="font-mono text-slate-200">GEMINI_API_KEY</span> directly from server environment secrets ({capabilities?.hasServerGeminiKey ? 'configured on server' : 'not set in server environment'}). While Dry Run Only is enabled, 0 tokens are used.
                 </p>
+                {connectionStatus && (
+                  <div
+                    className={`rounded border px-3 py-2 text-xs ${
+                      connectionStatus.ok
+                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                        : 'border-red-500/35 bg-red-500/10 text-red-200'
+                    }`}
+                  >
+                    {connectionStatus.message}
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -24,7 +24,7 @@ export const DEFAULT_PRESETS: PresetConfig[] = [
       preserve_dramatic_pauses: false,
       clip_min_sec: 20,
       clip_max_sec: 55,
-      recommended_framing_template: 'opus_30_70_split',
+      recommended_framing_template: 'story_cinematic_blur',
     },
     keyword_lists: {
       high_value: ['no way', 'what', 'oh my god', "let's go", 'insane', 'clutch'],
@@ -144,7 +144,7 @@ export const DEFAULT_PRESETS: PresetConfig[] = [
       preserve_dramatic_pauses: false,
       clip_min_sec: 22,
       clip_max_sec: 65,
-      recommended_framing_template: 'opus_30_70_split',
+      recommended_framing_template: 'story_cinematic_blur',
     },
     keyword_lists: {
       high_value: ['back', 'starting', 'ready', 'here we go', 'finally', 'watch this'],
