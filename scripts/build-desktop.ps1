@@ -14,7 +14,13 @@ foreach ($tool in 'go', 'npm') {
 if (-not (Test-Path node_modules)) {
     Write-Host 'Installing the npm packages listed in package.json (first run only)...'
     npm install
-    if ($LASTEXITCODE -ne 0) { throw 'npm install failed.' }
+    if ($LASTEXITCODE -ne 0) {
+        # Some package versions disagree about what they need from each other.
+        # This retry is what the browser installer already did in that case.
+        Write-Host 'npm install failed. Trying again with --legacy-peer-deps...'
+        npm install --legacy-peer-deps
+        if ($LASTEXITCODE -ne 0) { throw 'npm install failed, also with --legacy-peer-deps.' }
+    }
 }
 
 Write-Host 'Building the screens with Vite...'

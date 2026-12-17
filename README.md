@@ -81,7 +81,9 @@ The app is moving from "local web server + browser tab" to one Windows program w
 
 The build script also installs this project's npm packages into `node_modules` on its first run (this folder only). Nothing else is installed system-wide. The Wails command-line tool is **not** needed for now.
 
-**Easiest:** double-click `Run-PersonalAutoEditor-Desktop.bat`. It builds the app, starts it, and writes a log of every step to the `logs` folder (`logs\run-desktop-<date>-<time>.log`), including tool versions, the graphics card and the app's own log. Add `skipbuild` to start without rebuilding. The log never includes your `.env` or API keys.
+**First, the self-test:** double-click `Test-Launcher-Logging.bat`. It builds and starts nothing. It writes `logs\selftest-<date>_<time>.log` from the command window and then from PowerShell 7, checks that the project files are there, checks every script for syntax errors without running it, and lists the tools a build needs. The log opens in Notepad.
+
+**Then:** double-click `Run-PersonalAutoEditor-Desktop.bat`. It builds the app, starts it, and writes everything to `logs\launcher-<date>_<time>.log`. The log is started by the .bat itself, before PowerShell runs, so a log exists even when PowerShell fails; errors PowerShell prints are added to it too. If the `logs` folder can't be written, the log goes to `%TEMP%\PersonalAutoEditor-logs` instead. The window always waits for a key press, and on a failure the log opens in Notepad. Add `skipbuild` to start without rebuilding. The log never includes your `.env` or API keys. Run it from the project folder on the `go-port` branch, not from inside a ZIP.
 
 The app also keeps its own log, `pae-app.log`, next to the .exe, and shows a message box if it can't start.
 

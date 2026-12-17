@@ -8,20 +8,35 @@
 # and the end of the app's own log (build\pae-app.log). It never copies .env
 # or any API key.
 param(
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    # The launcher passes the log it already started, so both write to one file.
+    [string]$LogPath
 )
 $ErrorActionPreference = 'Continue'
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
 
-New-Item -ItemType Directory -Force (Join-Path $root 'logs') | Out-Null
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$log = Join-Path $root "logs\run-desktop-$stamp.log"
+if ($LogPath) {
+    $log = $LogPath
+} else {
+    New-Item -ItemType Directory -Force (Join-Path $root 'logs') | Out-Null
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $log = Join-Path $root "logs\run-desktop-$stamp.log"
+}
 $failed = $false
 
 function Write-Log([string]$text) {
     Write-Host $text
-    Add-Content -Path $log -Value $text -Encoding UTF8
+    Add-Content -LiteralPath $log -Value $text -Encoding UTF8
+}
+
+# Any error that nothing else caught still goes into the log before the script stops.
+trap {
+    Write-Log ''
+    Write-Log "UNEXPECTED ERROR: $($_.Exception.Message)"
+    Write-Log "At: $($_.InvocationInfo.PositionMessage)"
+    Write-Log "Log saved to: $log"
+    exit 1
 }
 
 # Runs one step, logging its output and exit code. Returns the exit code.
@@ -111,7 +126,9 @@ if (-not $failed) {
         $before = 0
         if (Test-Path $appLog) { $before = (Get-Content $appLog -ErrorAction SilentlyContinue | Measure-Object -Line).Lines }
         $code = Invoke-Step 'Run the app (close its window to finish)' {
-            $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru -Wait
+            $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru
+            $null = $p.Handle   # keeps the exit code readable after the app closes
+            $p.WaitForExit()
             "app exit code: $($p.ExitCode)"
             $global:LASTEXITCODE = $p.ExitCode
         }
