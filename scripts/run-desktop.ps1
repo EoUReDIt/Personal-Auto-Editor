@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 # Builds (unless -SkipBuild) and starts the Personal Auto Editor desktop app,
 # writing everything to a time-stamped log in the logs folder, so a failure can
 # be read afterwards. Run-PersonalAutoEditor-Desktop.bat calls this.
@@ -95,7 +96,7 @@ Invoke-Step 'Settings file' {
 
 if (-not $SkipBuild) {
     $code = Invoke-Step 'Build (scripts\build-desktop.ps1)' {
-        powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\build-desktop.ps1')
+        & (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\build-desktop.ps1')
     }
     if ($code -ne 0) { $failed = $true; Write-Log 'BUILD FAILED. The app was not started.' }
 }

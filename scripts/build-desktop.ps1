@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 # Builds the Personal Auto Editor desktop app (Go + WebView2) into build\PersonalAutoEditor.exe.
 # Needs Go 1.26 or newer and Node.js. The first run installs the project's npm
 # packages into node_modules (in this folder only, not system-wide).

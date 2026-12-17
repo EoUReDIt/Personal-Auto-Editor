@@ -42,6 +42,9 @@ $RegKeyPath   = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Perso
 $StartMenuDir = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\$AppName"
 $DesktopDir   = [Environment]::GetFolderPath("CommonDesktopDirectory")
 $ScriptRoot   = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+# The PowerShell that is running this script (pwsh.exe when started from Setup-PersonalAutoEditor.bat),
+# reused for the elevated window, the uninstall entry and the Setup shortcut.
+$PwshExe      = (Get-Process -Id $PID).Path
 
 # --- Self-Elevation to Administrator ---
 function Test-IsAdmin {
@@ -67,7 +70,7 @@ if (-not (Test-IsAdmin)) {
     }
 
     try {
-        Start-Process -FilePath "powershell.exe" -ArgumentList $argList -Verb RunAs
+        Start-Process -FilePath $PwshExe -ArgumentList $argList -Verb RunAs
     } catch {
         Write-Host "Elevation cancelled or failed: $($_.Exception.Message)" -ForegroundColor Red
         Read-Host "Press Enter to exit"
@@ -593,7 +596,7 @@ function Register-WindowsUninstallEntry {
     if (-not (Test-Path $RegKeyPath)) {
         New-Item -Path $RegKeyPath -Force | Out-Null
     }
-    $uninstallCmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$InstalledPath\Install-PersonalAutoEditor.ps1`" -Action Uninstall -InstallDir `"$InstalledPath`""
+    $uninstallCmd = "`"$PwshExe`" -NoProfile -ExecutionPolicy Bypass -File `"$InstalledPath\Install-PersonalAutoEditor.ps1`" -Action Uninstall -InstallDir `"$InstalledPath`""
 
     Set-ItemProperty -Path $RegKeyPath -Name "DisplayName" -Value $AppName
     Set-ItemProperty -Path $RegKeyPath -Name "DisplayVersion" -Value $AppVersion
@@ -793,7 +796,7 @@ function Install-Application {
 
     New-AppShortcut `
         -ShortcutPath (Join-Path $StartMenuDir "Setup & Help ($AppName).lnk") `
-        -TargetPath "powershell.exe" `
+        -TargetPath $PwshExe `
         -Arguments "-NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\Install-PersonalAutoEditor.ps1`"" `
         -WorkingDirectory $InstallDir `
         -Description "Run locally, Install, Uninstall, or view Help for $AppName"

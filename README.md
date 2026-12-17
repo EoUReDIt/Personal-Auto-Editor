@@ -76,6 +76,7 @@ The app is moving from "local web server + browser tab" to one Windows program w
 | Install | Why | How |
 | --- | --- | --- |
 | Go 1.26 or newer | Builds the app | Installer from https://go.dev/dl/ |
+| PowerShell 7 (`pwsh`) | Runs the build and launch scripts (the older Windows PowerShell isn't used) | `winget install --id Microsoft.PowerShell --source winget` |
 | Node.js (LTS) | Builds the screens; not needed by people who only run the .exe | Installer from https://nodejs.org/ |
 
 The build script also installs this project's npm packages into `node_modules` on its first run (this folder only). Nothing else is installed system-wide. The Wails command-line tool is **not** needed for now.
@@ -96,7 +97,7 @@ The browser version (`npm run dev`) still works while the port is under way.
 
 ## Troubleshooting
 
-- **PowerShell says running scripts is disabled:** Double-click `Setup-PersonalAutoEditor.bat`, or run `powershell -ExecutionPolicy Bypass -File .\Install-PersonalAutoEditor.ps1`.
+- **PowerShell says running scripts is disabled:** Double-click `Setup-PersonalAutoEditor.bat`, or run `pwsh -ExecutionPolicy Bypass -File .\Install-PersonalAutoEditor.ps1`.
 - **Port 3000 is already in use:** Close any other local dev server or set `PORT=3001` in `C:\Program Files\Personal Auto Editor\.env`.
 - **Opening the editor from another PC shows "not allowed":** By default only this computer can open the editor, because the local server has no login and uses your Gemini key. To allow another device on your network, set `HOST=0.0.0.0` and `ALLOWED_HOSTS` to this PC's network address (for example `192.168.1.20`) in `.env`, then restart.
 - **Reset saved runs:** Open **Settings** in the web UI and click **Clear Jobs** to clear IndexedDB, or **Reset Log** to clear `run-log.json`.

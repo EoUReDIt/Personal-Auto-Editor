@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 # Runs the desktop app with live-reloading screens: Vite serves the screens on
 # a local port (5173 unless you choose another) and the Go app shows them,
 # answering /api itself. The built .exe opens no port at all; only this
