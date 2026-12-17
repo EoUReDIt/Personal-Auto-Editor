@@ -1,0 +1,37 @@
+# Builds the Personal Auto Editor desktop app (Go + WebView2) into build\PersonalAutoEditor.exe.
+# Needs Go 1.26 or newer and Node.js. The first run installs the project's npm
+# packages into node_modules (in this folder only, not system-wide).
+$ErrorActionPreference = 'Stop'
+Set-Location (Split-Path $PSScriptRoot -Parent)
+
+foreach ($tool in 'go', 'npm') {
+    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+        throw "$tool isn't installed or isn't on PATH. See 'Desktop app' in README.md."
+    }
+}
+
+if (-not (Test-Path node_modules)) {
+    Write-Host 'Installing the npm packages listed in package.json (first run only)...'
+    npm install
+    if ($LASTEXITCODE -ne 0) { throw 'npm install failed.' }
+}
+
+Write-Host 'Building the screens with Vite...'
+npm run build
+if ($LASTEXITCODE -ne 0) { throw 'Vite build failed.' }
+
+$dest = 'internal\webassets\dist'
+Get-ChildItem $dest -Force | Where-Object Name -ne '.keep' | Remove-Item -Recurse -Force
+Copy-Item 'dist\*' $dest -Recurse
+
+Write-Host 'Building the desktop app with Go...'
+New-Item -ItemType Directory -Force build | Out-Null
+go build -tags production -trimpath -ldflags '-H windowsgui -s -w' -o build\PersonalAutoEditor.exe .
+if ($LASTEXITCODE -ne 0) { throw 'Go build failed.' }
+
+# The app reads .env from the folder it runs in.
+if ((Test-Path .env) -and -not (Test-Path build\.env)) {
+    Copy-Item .env build\.env
+    Write-Host 'Copied .env next to the app.'
+}
+Write-Host 'Done: build\PersonalAutoEditor.exe'

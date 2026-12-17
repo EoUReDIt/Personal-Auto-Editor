@@ -1,0 +1,500 @@
+{
+  "parser": [
+    {
+      "input": "{\"clip_content\":[{\"candidate_id\":\"c1\",\"text\":\"Big play\",\"aiScore\":91.5,\"includeInFinalCut\":true,\"orderIndex\":0.5,\"suggestedStartSec\":12.345,\"suggestedEndSec\":0.125,\"cropPosition\":\"top\",\"horizontalPosition\":\"left\",\"caption\":\"  WHAT A SHOT  \"}],\"recommendedPreset\":\"fps_clutch\",\"recommendedSeed\":\"high_energy\",\"recommendedTransition\":\"flash_cut\",\"introTitle\":\"  Intro  \",\"outroTitle\":\"\",\"directorReport\":\"Strong opener.\"}",
+      "output": {
+        "clip_content": [
+          {
+            "candidate_id": "c1",
+            "text": "Big play",
+            "caption": "WHAT A SHOT",
+            "score": 91.5,
+            "includeInFinalCut": true,
+            "orderIndex": 1,
+            "suggestedStartSec": 12.35,
+            "suggestedEndSec": 0.13,
+            "cropPosition": "top",
+            "horizontalPosition": "left"
+          }
+        ],
+        "parseTier": "strict_json",
+        "recommendedPreset": "fps_clutch",
+        "recommendedSeed": "high_energy",
+        "recommendedTransition": "flash_cut",
+        "introTitle": "Intro",
+        "directorReport": "Strong opener."
+      }
+    },
+    {
+      "input": "```json\n{\"clip_content\":[{\"candidate_id\":\"c2\",\"text\":\"Fenced\",\"score\":40}]}\n```",
+      "output": {
+        "clip_content": [
+          {
+            "candidate_id": "c2",
+            "text": "Fenced",
+            "score": 40
+          }
+        ],
+        "parseTier": "strict_json"
+      }
+    },
+    {
+      "input": "Sure! Here is the plan: {\"clip_content\":[{\"candidate_id\":\"c3\",\"text\":\"Wrapped\",\"aiScore\":\"high\",\"score\":12}],\"recommendedPreset\":\"not_a_preset\"} hope that helps",
+      "output": {
+        "clip_content": [
+          {
+            "candidate_id": "c3",
+            "text": "Wrapped",
+            "score": 12
+          }
+        ],
+        "parseTier": "regex_object"
+      }
+    },
+    {
+      "input": "Items: [{\"candidate_id\":\"c1\",\"text\":\"Array tier\",\"includeInFinalCut\":false,\"orderIndex\":2}] done",
+      "output": {
+        "clip_content": [
+          {
+            "candidate_id": "c1",
+            "text": "Array tier",
+            "includeInFinalCut": false,
+            "orderIndex": 2
+          }
+        ],
+        "parseTier": "regex_array"
+      }
+    },
+    {
+      "input": "[{\"candidate_id\":\"c1\",\"text\":\"Bare array\",\"cropPosition\":\"middle\",\"caption\":\"x\"}]",
+      "output": {
+        "clip_content": [
+          {
+            "candidate_id": "c1",
+            "text": "Bare array"
+          }
+        ],
+        "parseTier": "strict_json"
+      }
+    },
+    {
+      "input": "{\"clip_content\":[{\"candidate_id\":\"\",\"text\":\"no id\"},{\"candidate_id\":\"c1\",\"text\":\"   \"}]}",
+      "output": {
+        "clip_content": [
+          {
+            "candidate_id": "c1",
+            "text": "Highlight Moment #1",
+            "narrative_primary_family": "Highlight",
+            "score": 0.3,
+            "cropPosition": "center",
+            "horizontalPosition": "center"
+          },
+          {
+            "candidate_id": "c2",
+            "text": "Highlight Moment #2",
+            "narrative_primary_family": "Highlight",
+            "score": 0.3,
+            "cropPosition": "center",
+            "horizontalPosition": "center"
+          },
+          {
+            "candidate_id": "c3",
+            "text": "Highlight Moment #3",
+            "narrative_primary_family": "Highlight",
+            "score": 0.3,
+            "cropPosition": "center",
+            "horizontalPosition": "center"
+          }
+        ],
+        "parseTier": "deterministic_fallback"
+      }
+    },
+    {
+      "input": "not json at all",
+      "output": {
+        "clip_content": [
+          {
+            "candidate_id": "c1",
+            "text": "Highlight Moment #1",
+            "narrative_primary_family": "Highlight",
+            "score": 0.3,
+            "cropPosition": "center",
+            "horizontalPosition": "center"
+          },
+          {
+            "candidate_id": "c2",
+            "text": "Highlight Moment #2",
+            "narrative_primary_family": "Highlight",
+            "score": 0.3,
+            "cropPosition": "center",
+            "horizontalPosition": "center"
+          },
+          {
+            "candidate_id": "c3",
+            "text": "Highlight Moment #3",
+            "narrative_primary_family": "Highlight",
+            "score": 0.3,
+            "cropPosition": "center",
+            "horizontalPosition": "center"
+          }
+        ],
+        "parseTier": "deterministic_fallback"
+      }
+    },
+    {
+      "input": "",
+      "output": {
+        "clip_content": [
+          {
+            "candidate_id": "c1",
+            "text": "Highlight Moment #1",
+            "narrative_primary_family": "Highlight",
+            "score": 0.3,
+            "cropPosition": "center",
+            "horizontalPosition": "center"
+          },
+          {
+            "candidate_id": "c2",
+            "text": "Highlight Moment #2",
+            "narrative_primary_family": "Highlight",
+            "score": 0.3,
+            "cropPosition": "center",
+            "horizontalPosition": "center"
+          },
+          {
+            "candidate_id": "c3",
+            "text": "Highlight Moment #3",
+            "narrative_primary_family": "Highlight",
+            "score": 0.3,
+            "cropPosition": "center",
+            "horizontalPosition": "center"
+          }
+        ],
+        "parseTier": "deterministic_fallback"
+      }
+    },
+    {
+      "input": "{\"clip_content\":[{\"candidate_id\":\"c1\",\"text\":\"Long\",\"caption\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"narrative_primary_family\":\"  Clutch  \"}],\"directorReport\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"introTitle\":\"iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii\"}",
+      "output": {
+        "clip_content": [
+          {
+            "candidate_id": "c1",
+            "text": "Long",
+            "caption": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "narrative_primary_family": "Clutch"
+          }
+        ],
+        "parseTier": "strict_json",
+        "introTitle": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+        "directorReport": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+      }
+    },
+    {
+      "input": "{\"clip_content\":[{\"candidate_id\":\" c2 \",\"text\":\"Spaces\",\"suggestedStartSec\":1.005,\"suggestedEndSec\":-2.675,\"orderIndex\":-1.5}]}",
+      "output": {
+        "clip_content": [
+          {
+            "candidate_id": "c2",
+            "text": "Spaces",
+            "orderIndex": -1,
+            "suggestedStartSec": 1,
+            "suggestedEndSec": -2.67
+          }
+        ],
+        "parseTier": "strict_json"
+      }
+    },
+    {
+      "input": "{\"clip_content\":[{\"candidate_id\":\"c1\",\"text\":\"😀 emoji\",\"caption\":\"😀😀\"}],\"introTitle\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\"}",
+      "output": {
+        "clip_content": [
+          {
+            "candidate_id": "c1",
+            "text": "😀 emoji",
+            "caption": "😀😀"
+          }
+        ],
+        "parseTier": "strict_json",
+        "introTitle": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+      }
+    },
+    {
+      "input": "{\"clip_content\":[{\"candidate_id\":\"c1\",\"text\":\"first\"}]} and later {\"x\":1}",
+      "output": {
+        "clip_content": [
+          {
+            "candidate_id": "c1",
+            "text": "first"
+          }
+        ],
+        "parseTier": "regex_array"
+      }
+    }
+  ],
+  "personas": [
+    {
+      "input": {
+        "personaPrompt": "",
+        "personaName": ""
+      },
+      "output": "ACTIVE EDITOR PERSONA (Expert Streaming Platform Video Editor):\nYou are an expert video editor for a major streaming and gaming platform (Twitch, YouTube, Shorts, Reels). Review this gameplay footage using all cluster grades, cutting weights, dialogue transcripts, audio excitement peaks, visual motion, ambient AFK scores, and repetitive-scene flags sent to you. Identify the strongest narrative arc and highest-retention moments: open immediately with an attention-grabbing 1-second hook, ruthlessly skip long AFK/idle stretches and repeated lobbies, keep only the single cleanest take from any visually repetitive scene group, match transition tempo to the gameplay intensity, write natural viewer-facing scene captions (never internal metrics or notes), and report back a crisp 2–3 sentence editorial review explaining why you selected and ordered these exact cuts.\n\nTECHNICAL DATA & OUTPUT CONTRACT (ALWAYS FOLLOW):\n- Evaluate ALL candidates using cluster_summary, cutting_rules, framing_guidance, audio_excitement_peaks, afk_score, visual_motion_score, repetition_score, scene_group_id, spoken_excerpt (real transcribed dialogue), and attached JPEG keyframes.\n- Strictly exclude long-term AFK/idle scenes (high afk_score) and visually repetitive duplicate takes (keep at most 1 take per scene_group_id).\n- Grade every candidate (aiScore 0-100), select the winning diverse combination of 3-6 moments (includeInFinalCut: true), order them cleanly (orderIndex 0 = strongest hook, climax near end), optionally tighten suggestedStartSec/suggestedEndSec, write a concise hook title (`text` under 55 chars), AND write a punchy viewer-facing `caption` (2-6 words specific to what happens in THAT clip — NEVER internal notes, dBFS numbers, scores, or tags; leave `caption` empty if spoken_excerpt already covers the clip).\n- Also return `directorReport` (2-3 plain-English sentences in your editor persona explaining what you noticed in the clusters/dialogue/footage and why you chose these cuts), `recommendedPreset` (default|fps_clutch|story_rpg|afk_cleanup|coop_chaos|podcast_tutorial), `recommendedReason`, `recommendedSeed` (hook_first|high_energy|balanced|alternate_takes), `recommendedTransition` (crossfade|flash_cut|dip_to_black|hard_cut), `introTitle`, and `outroTitle`.\n- Return strict JSON matching the schema."
+    },
+    {
+      "input": {
+        "personaPrompt": "too short",
+        "personaName": "  Custom Name  "
+      },
+      "output": "ACTIVE EDITOR PERSONA (Custom Name):\nYou are an expert video editor for a major streaming and gaming platform (Twitch, YouTube, Shorts, Reels). Review this gameplay footage using all cluster grades, cutting weights, dialogue transcripts, audio excitement peaks, visual motion, ambient AFK scores, and repetitive-scene flags sent to you. Identify the strongest narrative arc and highest-retention moments: open immediately with an attention-grabbing 1-second hook, ruthlessly skip long AFK/idle stretches and repeated lobbies, keep only the single cleanest take from any visually repetitive scene group, match transition tempo to the gameplay intensity, write natural viewer-facing scene captions (never internal metrics or notes), and report back a crisp 2–3 sentence editorial review explaining why you selected and ordered these exact cuts.\n\nTECHNICAL DATA & OUTPUT CONTRACT (ALWAYS FOLLOW):\n- Evaluate ALL candidates using cluster_summary, cutting_rules, framing_guidance, audio_excitement_peaks, afk_score, visual_motion_score, repetition_score, scene_group_id, spoken_excerpt (real transcribed dialogue), and attached JPEG keyframes.\n- Strictly exclude long-term AFK/idle scenes (high afk_score) and visually repetitive duplicate takes (keep at most 1 take per scene_group_id).\n- Grade every candidate (aiScore 0-100), select the winning diverse combination of 3-6 moments (includeInFinalCut: true), order them cleanly (orderIndex 0 = strongest hook, climax near end), optionally tighten suggestedStartSec/suggestedEndSec, write a concise hook title (`text` under 55 chars), AND write a punchy viewer-facing `caption` (2-6 words specific to what happens in THAT clip — NEVER internal notes, dBFS numbers, scores, or tags; leave `caption` empty if spoken_excerpt already covers the clip).\n- Also return `directorReport` (2-3 plain-English sentences in your editor persona explaining what you noticed in the clusters/dialogue/footage and why you chose these cuts), `recommendedPreset` (default|fps_clutch|story_rpg|afk_cleanup|coop_chaos|podcast_tutorial), `recommendedReason`, `recommendedSeed` (hook_first|high_energy|balanced|alternate_takes), `recommendedTransition` (crossfade|flash_cut|dip_to_black|hard_cut), `introTitle`, and `outroTitle`.\n- Return strict JSON matching the schema."
+    },
+    {
+      "input": {
+        "personaPrompt": "  You are a calm documentary editor who loves long takes.  ",
+        "personaName": "Doc Editor"
+      },
+      "output": "ACTIVE EDITOR PERSONA (Doc Editor):\nYou are a calm documentary editor who loves long takes.\n\nTECHNICAL DATA & OUTPUT CONTRACT (ALWAYS FOLLOW):\n- Evaluate ALL candidates using cluster_summary, cutting_rules, framing_guidance, audio_excitement_peaks, afk_score, visual_motion_score, repetition_score, scene_group_id, spoken_excerpt (real transcribed dialogue), and attached JPEG keyframes.\n- Strictly exclude long-term AFK/idle scenes (high afk_score) and visually repetitive duplicate takes (keep at most 1 take per scene_group_id).\n- Grade every candidate (aiScore 0-100), select the winning diverse combination of 3-6 moments (includeInFinalCut: true), order them cleanly (orderIndex 0 = strongest hook, climax near end), optionally tighten suggestedStartSec/suggestedEndSec, write a concise hook title (`text` under 55 chars), AND write a punchy viewer-facing `caption` (2-6 words specific to what happens in THAT clip — NEVER internal notes, dBFS numbers, scores, or tags; leave `caption` empty if spoken_excerpt already covers the clip).\n- Also return `directorReport` (2-3 plain-English sentences in your editor persona explaining what you noticed in the clusters/dialogue/footage and why you chose these cuts), `recommendedPreset` (default|fps_clutch|story_rpg|afk_cleanup|coop_chaos|podcast_tutorial), `recommendedReason`, `recommendedSeed` (hook_first|high_energy|balanced|alternate_takes), `recommendedTransition` (crossfade|flash_cut|dip_to_black|hard_cut), `introTitle`, and `outroTitle`.\n- Return strict JSON matching the schema."
+    },
+    {
+      "input": {
+        "personaPrompt": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+        "personaName": ""
+      },
+      "output": "ACTIVE EDITOR PERSONA (Expert Streaming Platform Video Editor):\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\n\nTECHNICAL DATA & OUTPUT CONTRACT (ALWAYS FOLLOW):\n- Evaluate ALL candidates using cluster_summary, cutting_rules, framing_guidance, audio_excitement_peaks, afk_score, visual_motion_score, repetition_score, scene_group_id, spoken_excerpt (real transcribed dialogue), and attached JPEG keyframes.\n- Strictly exclude long-term AFK/idle scenes (high afk_score) and visually repetitive duplicate takes (keep at most 1 take per scene_group_id).\n- Grade every candidate (aiScore 0-100), select the winning diverse combination of 3-6 moments (includeInFinalCut: true), order them cleanly (orderIndex 0 = strongest hook, climax near end), optionally tighten suggestedStartSec/suggestedEndSec, write a concise hook title (`text` under 55 chars), AND write a punchy viewer-facing `caption` (2-6 words specific to what happens in THAT clip — NEVER internal notes, dBFS numbers, scores, or tags; leave `caption` empty if spoken_excerpt already covers the clip).\n- Also return `directorReport` (2-3 plain-English sentences in your editor persona explaining what you noticed in the clusters/dialogue/footage and why you chose these cuts), `recommendedPreset` (default|fps_clutch|story_rpg|afk_cleanup|coop_chaos|podcast_tutorial), `recommendedReason`, `recommendedSeed` (hook_first|high_energy|balanced|alternate_takes), `recommendedTransition` (crossfade|flash_cut|dip_to_black|hard_cut), `introTitle`, and `outroTitle`.\n- Return strict JSON matching the schema."
+    }
+  ],
+  "gates": [
+    {
+      "size": 0,
+      "testMode": true,
+      "output": {
+        "allowed": false,
+        "reason": "empty_file",
+        "fileSizeGb": 0,
+        "activeCapGb": 1,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": false,
+        "message": "File size must be greater than 0 bytes."
+      }
+    },
+    {
+      "size": 0,
+      "testMode": false,
+      "output": {
+        "allowed": false,
+        "reason": "empty_file",
+        "fileSizeGb": 0,
+        "activeCapGb": 50,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": false,
+        "message": "File size must be greater than 0 bytes."
+      }
+    },
+    {
+      "size": 1,
+      "testMode": true,
+      "output": {
+        "allowed": true,
+        "reason": "ok",
+        "fileSizeGb": 0,
+        "activeCapGb": 1,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": false,
+        "message": "Within Test Mode streaming limit (0 GB / 1 GB)."
+      }
+    },
+    {
+      "size": 1,
+      "testMode": false,
+      "output": {
+        "allowed": true,
+        "reason": "ok",
+        "fileSizeGb": 0,
+        "activeCapGb": 50,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": false,
+        "message": "Within Full Mode streaming limit (0 GB / 50 GB)."
+      }
+    },
+    {
+      "size": 536870912,
+      "testMode": true,
+      "output": {
+        "allowed": true,
+        "reason": "ok",
+        "fileSizeGb": 0.5,
+        "activeCapGb": 1,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": false,
+        "message": "Within Test Mode streaming limit (0.5 GB / 1 GB)."
+      }
+    },
+    {
+      "size": 536870912,
+      "testMode": false,
+      "output": {
+        "allowed": true,
+        "reason": "ok",
+        "fileSizeGb": 0.5,
+        "activeCapGb": 50,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": false,
+        "message": "Within Full Mode streaming limit (0.5 GB / 50 GB)."
+      }
+    },
+    {
+      "size": 1073741824,
+      "testMode": true,
+      "output": {
+        "allowed": true,
+        "reason": "ok",
+        "fileSizeGb": 1,
+        "activeCapGb": 1,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": false,
+        "message": "Within Test Mode streaming limit (1 GB / 1 GB)."
+      }
+    },
+    {
+      "size": 1073741824,
+      "testMode": false,
+      "output": {
+        "allowed": true,
+        "reason": "ok",
+        "fileSizeGb": 1,
+        "activeCapGb": 50,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": false,
+        "message": "Within Full Mode streaming limit (1 GB / 50 GB)."
+      }
+    },
+    {
+      "size": 1073741825,
+      "testMode": true,
+      "output": {
+        "allowed": false,
+        "reason": "exceeds_test_mode_unlockable",
+        "fileSizeGb": 1,
+        "activeCapGb": 1,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": true,
+        "message": "This file is 1 GB, which exceeds the 1 GB Test Mode limit. Disable Test Mode to unlock 50 GB streaming support and full features."
+      }
+    },
+    {
+      "size": 1073741825,
+      "testMode": false,
+      "output": {
+        "allowed": true,
+        "reason": "ok",
+        "fileSizeGb": 1,
+        "activeCapGb": 50,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": false,
+        "message": "Within Full Mode streaming limit (1 GB / 50 GB)."
+      }
+    },
+    {
+      "size": 1324997410.816,
+      "testMode": true,
+      "output": {
+        "allowed": false,
+        "reason": "exceeds_test_mode_unlockable",
+        "fileSizeGb": 1.23,
+        "activeCapGb": 1,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": true,
+        "message": "This file is 1.23 GB, which exceeds the 1 GB Test Mode limit. Disable Test Mode to unlock 50 GB streaming support and full features."
+      }
+    },
+    {
+      "size": 1324997410.816,
+      "testMode": false,
+      "output": {
+        "allowed": true,
+        "reason": "ok",
+        "fileSizeGb": 1.23,
+        "activeCapGb": 50,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": false,
+        "message": "Within Full Mode streaming limit (1.23 GB / 50 GB)."
+      }
+    },
+    {
+      "size": 53687091200,
+      "testMode": true,
+      "output": {
+        "allowed": false,
+        "reason": "exceeds_test_mode_unlockable",
+        "fileSizeGb": 50,
+        "activeCapGb": 1,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": true,
+        "message": "This file is 50 GB, which exceeds the 1 GB Test Mode limit. Disable Test Mode to unlock 50 GB streaming support and full features."
+      }
+    },
+    {
+      "size": 53687091200,
+      "testMode": false,
+      "output": {
+        "allowed": true,
+        "reason": "ok",
+        "fileSizeGb": 50,
+        "activeCapGb": 50,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": false,
+        "message": "Within Full Mode streaming limit (50 GB / 50 GB)."
+      }
+    },
+    {
+      "size": 53687091201,
+      "testMode": true,
+      "output": {
+        "allowed": false,
+        "reason": "exceeds_full_mode_cap",
+        "fileSizeGb": 50,
+        "activeCapGb": 1,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": false,
+        "message": "This file is 50 GB, which exceeds the 50 GB Full Mode browser cap. Trim the source or use the Localhost AMD native engine."
+      }
+    },
+    {
+      "size": 53687091201,
+      "testMode": false,
+      "output": {
+        "allowed": false,
+        "reason": "exceeds_full_mode_cap",
+        "fileSizeGb": 50,
+        "activeCapGb": 50,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": false,
+        "message": "This file is 50 GB, which exceeds the 50 GB Full Mode browser cap. Trim the source or use the Localhost AMD native engine."
+      }
+    },
+    {
+      "size": 78979079864.32,
+      "testMode": true,
+      "output": {
+        "allowed": false,
+        "reason": "exceeds_full_mode_cap",
+        "fileSizeGb": 73.56,
+        "activeCapGb": 1,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": false,
+        "message": "This file is 73.56 GB, which exceeds the 50 GB Full Mode browser cap. Trim the source or use the Localhost AMD native engine."
+      }
+    },
+    {
+      "size": 78979079864.32,
+      "testMode": false,
+      "output": {
+        "allowed": false,
+        "reason": "exceeds_full_mode_cap",
+        "fileSizeGb": 73.56,
+        "activeCapGb": 50,
+        "fullCapGb": 50,
+        "canUnlockByDisablingTestMode": false,
+        "message": "This file is 73.56 GB, which exceeds the 50 GB Full Mode browser cap. Trim the source or use the Localhost AMD native engine."
+      }
+    }
+  ]
+}

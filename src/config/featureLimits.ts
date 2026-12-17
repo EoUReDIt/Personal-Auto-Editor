@@ -32,7 +32,10 @@ export const MAX_STAGE2_PAYLOAD_BYTES = 15 * BYTES_PER_MB; // 15 MiB Stage 2 com
 export function isHostedCloudPreview(): boolean {
   if (typeof window === 'undefined') return false;
   const host = window.location.hostname;
-  return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1';
+  // The desktop app (Wails) serves the screens from wails.localhost, which is this computer too.
+  const isThisComputer =
+    host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  return !isThisComputer;
 }
 
 export function getFeatureLimits(testModeEnabled: boolean): CutBenchLimits {

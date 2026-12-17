@@ -67,6 +67,27 @@ Whenever Personal Auto Editor runs (or when you use the Windows PowerShell insta
 
 ---
 
+## Desktop App (Go, in progress)
+
+The app is moving from "local web server + browser tab" to one Windows program written in Go. The screens stay the same; they now run inside a window (Microsoft Edge WebView2, built into Windows 10 and 11), and the old `server.ts` routes are answered by Go inside the program, so **no network port is opened**. Later steps move video reading, analysis and export to Go and FFmpeg so your graphics card does the encoding.
+
+**What you install (once):**
+
+| Install | Why | How |
+| --- | --- | --- |
+| Go 1.26 or newer | Builds the app | Installer from https://go.dev/dl/ |
+| Node.js (LTS) | Builds the screens; not needed by people who only run the .exe | Installer from https://nodejs.org/ |
+
+The build script also installs this project's npm packages into `node_modules` on its first run (this folder only). Nothing else is installed system-wide. The Wails command-line tool is **not** needed for now.
+
+**Build:** `.\scripts\build-desktop.ps1` → `build\PersonalAutoEditor.exe`. Put your `.env` next to the .exe (the script copies it the first time); `run-log.json` is written there too. Set `PAE_DATA_DIR` to keep them somewhere else.
+
+**Work on the screens with live reload:** `.\scripts\dev-desktop.ps1`.
+
+**Checks:** `go test ./...` runs the Go tests, including a comparison against answers recorded from the TypeScript code (`node --experimental-strip-types scripts/record-go-parity.ts` re-records them).
+
+The browser version (`npm run dev`) still works while the port is under way.
+
 ## Troubleshooting
 
 - **PowerShell says running scripts is disabled:** Double-click `Setup-PersonalAutoEditor.bat`, or run `powershell -ExecutionPolicy Bypass -File .\Install-PersonalAutoEditor.ps1`.
