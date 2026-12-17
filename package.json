@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "verify:engine": "tsx scripts/verify-engine.ts"
+    "verify:engine": "tsx scripts/verify-engine.ts",
+    "verify:host-guard": "tsx scripts/verify-host-guard.ts"
   },
   "dependencies": {
     "@google/genai": "^3.8.0",

@@ -22,11 +22,20 @@ import {
   DEFAULT_EDITOR_PERSONA_ID,
   buildDirectorSystemInstruction,
 } from './src/config/editorPersonas.ts';
+import {
+  DEFAULT_HOST,
+  buildHostGuardConfig,
+  checkHostGuard,
+  isLoopbackHost,
+} from './src/server/hostGuard.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
+// Listen only on this computer unless HOST is set (see src/server/hostGuard.ts).
+const HOST = (process.env.HOST || DEFAULT_HOST).trim();
+const hostGuardConfig = buildHostGuardConfig(process.env);
 const isProduction = process.env.NODE_ENV === 'production';
 
 interface CandidateInput {
@@ -154,6 +163,20 @@ function validateSafeBaseUrl(raw: string): string {
 
 async function createServer() {
   const app = express();
+  app.disable('x-powered-by');
+  // Runs before every route, the page and the API alike, so nothing answers a
+  // request from another device or another website unless .env allows it.
+  app.use((req, res, next) => {
+    const verdict = checkHostGuard(
+      { host: req.headers.host, origin: req.headers.origin },
+      hostGuardConfig
+    );
+    if (!verdict.ok) {
+      res.status(403).type('text/plain').send(verdict.reason);
+      return;
+    }
+    next();
+  });
   app.use(express.json({ limit: '16mb' }));
 
   app.get('/api/system/capabilities', (_req, res) => {
@@ -1014,7 +1037,11 @@ async function createServer() {
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        // Same allow-list as the guard above, so Vite's own host check agrees with it.
+        allowedHosts: [...hostGuardConfig.allowedHostnames],
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1031,9 +1058,18 @@ async function createServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  app.listen(PORT, HOST, () => {
     const logPath = getRunLogFilePath();
-    console.log(`Personal Auto Editor server listening on http://0.0.0.0:${PORT}`);
+    const shownHost = HOST.includes(':') ? `[${HOST}]` : HOST;
+    console.log(`Personal Auto Editor server listening on http://${shownHost}:${PORT}`);
+    if (!isLoopbackHost(HOST)) {
+      console.warn(
+        `Warning: HOST=${HOST} lets other devices reach this server, which has no login. ` +
+          `Only the names in ALLOWED_HOSTS (plus localhost) are answered: ${[
+            ...hostGuardConfig.allowedHostnames,
+          ].join(', ')}`
+      );
+    }
     console.log(`JSON run log active at: ${logPath}`);
     void appendRunLog({
       source: 'server',
@@ -1043,6 +1079,7 @@ async function createServer() {
       summary: `Server started on port ${PORT} (${isProduction ? 'production' : 'development'}).`,
       details: {
         port: PORT,
+        host: HOST,
         node_env: isProduction ? 'production' : 'development',
         test_mode_cap_gb: TEST_MODE_CAP_GB,
         full_mode_cap_gb: FULL_MODE_CAP_GB,

@@ -71,4 +71,5 @@ Whenever Personal Auto Editor runs (or when you use the Windows PowerShell insta
 
 - **PowerShell says running scripts is disabled:** Double-click `Setup-PersonalAutoEditor.bat`, or run `powershell -ExecutionPolicy Bypass -File .\Install-PersonalAutoEditor.ps1`.
 - **Port 3000 is already in use:** Close any other local dev server or set `PORT=3001` in `C:\Program Files\Personal Auto Editor\.env`.
+- **Opening the editor from another PC shows "not allowed":** By default only this computer can open the editor, because the local server has no login and uses your Gemini key. To allow another device on your network, set `HOST=0.0.0.0` and `ALLOWED_HOSTS` to this PC's network address (for example `192.168.1.20`) in `.env`, then restart.
 - **Reset saved runs:** Open **Settings** in the web UI and click **Clear Jobs** to clear IndexedDB, or **Reset Log** to clear `run-log.json`.
