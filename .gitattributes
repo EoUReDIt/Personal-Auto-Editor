@@ -1,3 +1,4 @@
-# Windows batch files must keep CRLF line endings, or cmd misreads labels.
-*.bat text eol=crlf
-*.cmd text eol=crlf
+# Windows batch files are stored with CRLF line endings exactly as written, so
+# cmd reads their labels correctly however the repo is cloned or downloaded.
+*.bat -text
+*.cmd -text
