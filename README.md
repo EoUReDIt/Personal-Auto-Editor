@@ -80,6 +80,10 @@ The app is moving from "local web server + browser tab" to one Windows program w
 
 The build script also installs this project's npm packages into `node_modules` on its first run (this folder only). Nothing else is installed system-wide. The Wails command-line tool is **not** needed for now.
 
+**Easiest:** double-click `Run-PersonalAutoEditor-Desktop.bat`. It builds the app, starts it, and writes a log of every step to the `logs` folder (`logs\run-desktop-<date>-<time>.log`), including tool versions, the graphics card and the app's own log. Add `skipbuild` to start without rebuilding. The log never includes your `.env` or API keys.
+
+The app also keeps its own log, `pae-app.log`, next to the .exe, and shows a message box if it can't start.
+
 **Build:** `.\scripts\build-desktop.ps1` → `build\PersonalAutoEditor.exe`. Put your `.env` next to the .exe (the script copies it the first time); `run-log.json` is written there too. Set `PAE_DATA_DIR` to keep them somewhere else.
 
 **Work on the screens with live reload:** `.\scripts\dev-desktop.ps1`. This developer mode serves the screens on port 5173; pick another with `-Port 5180` or `PAE_DEV_PORT=5180` in `.env`.

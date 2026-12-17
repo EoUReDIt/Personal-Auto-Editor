@@ -26,7 +26,12 @@ Copy-Item 'dist\*' $dest -Recurse
 
 Write-Host 'Building the desktop app with Go...'
 New-Item -ItemType Directory -Force build | Out-Null
-go build -tags production -trimpath -ldflags '-H windowsgui -s -w' -o build\PersonalAutoEditor.exe .
+$version = 'local'
+if (Get-Command git -ErrorAction SilentlyContinue) {
+    $commit = git rev-parse --short HEAD 2>$null
+    if ($LASTEXITCODE -eq 0 -and $commit) { $version = $commit.Trim() }
+}
+go build -tags production -trimpath -ldflags "-H windowsgui -s -w -X main.version=$version" -o build\PersonalAutoEditor.exe .
 if ($LASTEXITCODE -ne 0) { throw 'Go build failed.' }
 
 # The app reads .env from the folder it runs in.

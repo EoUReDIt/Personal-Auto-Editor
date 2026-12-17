@@ -11,3 +11,5 @@ run-log.json.*.bak
 # Desktop app: the screens are copied in at build time; only the placeholder is kept.
 internal/webassets/dist/*
 !internal/webassets/dist/.keep
+# Logs written by Run-PersonalAutoEditor-Desktop.bat
+logs/
