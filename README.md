@@ -82,7 +82,9 @@ The build script also installs this project's npm packages into `node_modules` o
 
 **Build:** `.\scripts\build-desktop.ps1` → `build\PersonalAutoEditor.exe`. Put your `.env` next to the .exe (the script copies it the first time); `run-log.json` is written there too. Set `PAE_DATA_DIR` to keep them somewhere else.
 
-**Work on the screens with live reload:** `.\scripts\dev-desktop.ps1`.
+**Work on the screens with live reload:** `.\scripts\dev-desktop.ps1`. This developer mode serves the screens on port 5173; pick another with `-Port 5180` or `PAE_DEV_PORT=5180` in `.env`.
+
+**Ports:** the built .exe opens no network port, so port 3000 (or any other) can't clash with it. Only the older browser version (`npm run dev`) uses a port, `PORT` in `.env` (3000 if not set).
 
 **Checks:** `go test ./...` runs the Go tests, including a comparison against answers recorded from the TypeScript code (`node --experimental-strip-types scripts/record-go-parity.ts` re-records them).
 
